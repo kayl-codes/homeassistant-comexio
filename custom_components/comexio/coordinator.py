@@ -5779,7 +5779,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.doorstation_plan_hint.update(
             doorstations=self.doorstations.known,
             ios=ios,
-            selected_extensions=conf.get(CONF_FUNCTION_PLAN_IO_EXTENSIONS, []),
+            # From the options alone, like managed_io_groups: the same selection decides what gets wired.
+            selected_extensions=self.config_entry.options.get(CONF_FUNCTION_PLAN_IO_EXTENSIONS, []),
             offline_extensions=self.offline_extensions or set(),
             import_ios=conf.get(_IMPORT_IOS_KEY, True),
         )

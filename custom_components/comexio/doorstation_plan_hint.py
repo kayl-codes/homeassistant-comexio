@@ -81,8 +81,8 @@ class DoorstationPlanHint:
         try:
             self._update(doorstations, ios, selected_extensions, offline_extensions, import_ios)
         except Exception as err:
-            # Once per cause with the traceback: a broken row must not flood the log on every poll.
-            if (cause := f"{type(err).__name__}: {err}") != self._last_error:
+            # Once per error class with the traceback (never the message: it may name an IO and change per poll).
+            if (cause := type(err).__name__) != self._last_error:
                 _LOGGER.exception("[%s] Check for Doorstations outside the function plan failed", self._server_id)
             else:
                 _LOGGER.debug(
@@ -115,17 +115,19 @@ class DoorstationPlanHint:
             ir.async_delete_issue(self._hass, DOMAIN, self.issue_id)
             self._reported = ()
             return
+        names_text = one_line(", ".join(names))
+        # Re-created on every poll, like the unsupported-IO repair: async_create_issue updates the issue in place,
+        # so one dismissed or removed behind our back (or by a reload) comes back while the cause stays.
+        async_create_entry_issue(
+            self._hass,
+            self._entry_id,
+            self.issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_DOORSTATION_NOT_IN_PLAN,
+            translation_placeholders={"server_id": self._server_id, "extensions": names_text},
+        )
         if names != self._reported:
-            names_text = one_line(", ".join(names))
-            async_create_entry_issue(
-                self._hass,
-                self._entry_id,
-                self.issue_id,
-                is_fixable=False,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key=ISSUE_DOORSTATION_NOT_IN_PLAN,
-                translation_placeholders={"server_id": self._server_id, "extensions": names_text},
-            )
             _LOGGER.warning(
                 "[%s] Doorstation extension(s) not in the IO function plan, their bell does not ring (see Repairs): %s",
                 self._server_id,
