@@ -28,6 +28,7 @@ from .const import (
     CERTIFICATE_CHANGED_MSG,
     CONF_ENABLE_NOTIFICATIONS,
     CONF_FUNCTION_PLAN_PLAN_MAP,
+    CONF_INCLUDE_OFFLINE_EXTENSIONS,
     DEFAULT_ENABLE_NOTIFICATIONS,
     DOMAIN,
     FUNCTION_PLAN_SERVICE_ACTIVATE,
@@ -83,6 +84,7 @@ from .const import (
     category_by_fub_module_type,
     function_plan_info,
     io_plan_item_member,
+    offline_io_skipped,
     one_line,
     source_category,
     trigger_pair_categories,
@@ -100,10 +102,17 @@ from .coordinator import (
     _device_ip_mismatch,
     webio_still_present,
 )
-from .entity import ComexioFunctionPlanEntityMixin, ComexioKnxEntity, ComexioMarkerEntity, write_failed
+from .entity import (
+    ComexioFunctionPlanEntityMixin,
+    ComexioIOEntity,
+    ComexioKnxEntity,
+    ComexioMarkerEntity,
+    write_failed,
+)
 from .ha_address import is_loopback_address
 from .repairs import count_referencing_automations_and_scripts
 from .services import async_resync_io_group_headers, async_sort_function_plan
+from .unsupported_ios import io_platform
 
 # What a forced run of the webhook migration (press_action webhook_migration) tells the user, by its result state.
 WEBHOOK_MIGRATION_RESULT_TEXT = {
@@ -652,6 +661,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             button_cls(coordinator, coordinator.server_id, src)
             for src in coordinator.data.get(category.data_key, [])
             if src.get("kind") == MarkerKind.TRIGGER and int(src["id"]) not in ignored_ids
+        )
+
+    # Key presses Comexio resets by itself (const.io_is_momentary): a button instead of a switch.
+    if conf.get("import_ios", True):
+        include_offline = conf.get(CONF_INCLUDE_OFFLINE_EXTENSIONS, False)
+        entities.extend(
+            ComexioIOButton(coordinator, coordinator.server_id, io)
+            for io in coordinator.data.get("io", [])
+            if io_platform(io) == "button" and not offline_io_skipped(io, include_offline)
         )
 
     async_add_entities(entities)
@@ -3553,6 +3571,30 @@ _TRIGGER_BUTTON_CLASSES: dict[WebioClass, type[ComexioMarkerTriggerButton]] = {
     WEBIO_CLASS_MARKER: ComexioMarkerTriggerButton,
     WEBIO_CLASS_KNX: ComexioKnxTriggerButton,
 }
+
+
+class ComexioIOButton(ComexioIOEntity, ButtonEntity):
+    """A writable digital IO that Comexio resets to 0 by itself after a 1, as a Button (const.io_is_momentary).
+
+    A Multiroom-Server's Next1/Prev1/Play1/Pause1/Toggle1, a Touchpanel's DisplayOn1, a Doorstation's Screenshot1:
+    a key press, not a switch. Pressing writes a single 1; the reset runs inside Comexio, no wait or reset in HA,
+    no plan wiring (unlike the trigger markers, which toggle on every write). It has no state of its own: Home Assistant
+    stamps a button's state with the time of the press before `async_press` runs, so a refused press still shows that
+    time; the raised error is the only failure signal.
+    """
+
+    def __init__(self, coordinator: ComexioCoordinator, server_id: str, io: dict[str, Any]) -> None:
+        super().__init__(coordinator, server_id, io)
+        self._identifier: str = io["identifier"]
+
+    async def async_press(self) -> None:
+        """Press the key: write 1 once, over the IO's own write path (admin session or /api/, by its type)."""
+        # Once only: a second write is a second key press, so the integration's write retry (/api/) stays off.
+        # aiocomexio's own retry on the admin session only repeats a write that Comexio never received.
+        if not await self.coordinator.api.set_value(
+            "io", self._io_id, 1, self._ext_name, self._identifier, repeat=False
+        ):
+            raise write_failed(self.coordinator, f"Failed to press IO {self._ext_name} {self._identifier}")
 
 
 class ComexioCancelSyncButton(CoordinatorEntity[ComexioCoordinator], ButtonEntity):

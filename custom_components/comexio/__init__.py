@@ -671,7 +671,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 _LOGGER.debug("Cleaning up orphaned entity: %s (Unique ID: %s)", entity_entry.entity_id, uid)
             ent_reg.async_remove(entity_entry.entity_id)
         elif uid in expected_platform and entity_entry.domain != expected_platform[uid]:
-            _LOGGER.debug(
+            # Info, not debug: the user's entity_id changes domain (a switch of a key-press IO becomes a button), and
+            # an automation that still calls the old one should find the reason in the log.
+            _LOGGER.info(
                 "Removing stale-platform entity: %s (was %s, now %s)",
                 entity_entry.entity_id,
                 entity_entry.domain,

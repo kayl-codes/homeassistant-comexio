@@ -58,6 +58,7 @@ DIAGNOSTICS_IO_KEYS = (
     "max",
     "is_binary",
     "is_input",
+    "momentary",
     "offline",
     "inactive",
 )

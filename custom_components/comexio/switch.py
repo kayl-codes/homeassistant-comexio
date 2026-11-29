@@ -20,6 +20,7 @@ from .entity import (
     function_plan_device_info,
     write_failed,
 )
+from .unsupported_ios import io_platform
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,7 +63,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         entities.extend(
             ComexioIOSwitch(coordinator, coordinator.server_id, io)
             for io in coordinator.data.get("io", [])
-            if io.get("is_binary") and not io.get("is_input", True) and not offline_io_skipped(io, include_offline)
+            # io_platform: a key press Comexio resets itself (momentary) is a button (button.py), not a switch.
+            if io_platform(io) == "switch" and not offline_io_skipped(io, include_offline)
         )
 
     entities.extend(

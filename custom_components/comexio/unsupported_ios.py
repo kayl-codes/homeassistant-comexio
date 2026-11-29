@@ -29,6 +29,7 @@ from .const import (
     IO_MEASUREMENT_ONLY_UNITS,
     ISSUE_TRACKER_URL,
     ISSUE_UNSUPPORTED_IO_TYPES,
+    io_is_momentary,
     offline_io_skipped,
     one_line,
 )
@@ -97,6 +98,8 @@ def io_platform(io: Mapping[str, Any]) -> str | None:
     """The platform of an IO's entity, None if it gets none (unsupported_io_reason)."""
     if unsupported_io_reason(io):
         return None
+    if io_is_momentary(io):
+        return "button"
     is_input = io.get("is_input", True)
     if io.get("is_binary"):
         return "binary_sensor" if is_input else "switch"

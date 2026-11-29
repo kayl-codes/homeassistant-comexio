@@ -1317,6 +1317,29 @@ def offline_io_skipped(io: Mapping[str, Any], include_offline: bool) -> bool:
     )
 
 
+# Identifiers (upper case) of writable digital IOs that Comexio resets to 0 by itself right after a 1, though
+# aiocomexio does not flag them `momentary` yet. Each gets a button instead of a switch (io_is_momentary).
+# "SCREENSHOT1": the Doorstation's screenshot trigger (extension type 16). To be taken over by aiocomexio's own
+# momentary rule (_MOMENTARY_IO_RES); drop the entry once the pinned aiocomexio flags it.
+MOMENTARY_IO_EXCEPTIONS: tuple[str, ...] = ("SCREENSHOT1",)
+
+
+def io_is_momentary(io: Mapping[str, Any]) -> bool:
+    """True for a writable digital IO that Comexio resets to 0 by itself after a 1: a key press, not a switch.
+
+    The flag aiocomexio sets (`momentary`: a Multiroom-Server's Next1/Prev1/Play1/Pause1/Toggle1, a Touchpanel's
+    DisplayOn1) or an identifier of MOMENTARY_IO_EXCEPTIONS. A Quickbus IO is never one: its identifier repeats
+    per device and the Comexio API refuses its writes.
+    """
+    if io.get("quickbus") is not None or io.get("is_input", True):
+        return False
+    # aiocomexio flags by device type and identifier alone, so it holds even where the IO type table has no row
+    # (is_binary then comes from a guess by identifier); an exception must be digital on its own.
+    if io.get("momentary"):
+        return True
+    return bool(io.get("is_binary")) and str(io.get("identifier", "")).upper() in MOMENTARY_IO_EXCEPTIONS
+
+
 def io_type(io: Mapping[str, Any]) -> str:
     """The type of an IO: the leading letters of its identifier, upper case ("QI" for QI4, "" without letters).
 
