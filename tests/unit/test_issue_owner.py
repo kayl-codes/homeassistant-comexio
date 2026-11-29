@@ -81,6 +81,7 @@ OWN_ENTRY_ID_BY_FILE = {
     "plan_watchdog.py": "self._entry_id",
     "reference_monitor.py": "self._entry_id",
     "unsupported_ios.py": "self._entry_id",
+    "doorstation_plan_hint.py": "self._entry_id",
 }
 OWN_ENTRY_ID = "self._entry_id"  # the one the detector cases below are checked against
 ENTRY_ID = "entry-1"

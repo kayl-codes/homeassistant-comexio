@@ -91,6 +91,7 @@ from .const import (
     CONF_ENTITY_ID_MIGRATION_IGNORED,
     CONF_FUNCTION_PLAN_BACKUP_RETENTION_MONTHS,
     CONF_FUNCTION_PLAN_FUB_ID,
+    CONF_FUNCTION_PLAN_IO_EXTENSIONS,
     CONF_FUNCTION_PLAN_MAX_PAIRS_PER_PLAN,
     CONF_FUNCTION_PLAN_PLAN_MAP,
     CONF_FUNCTION_PLAN_PLAN_PREFIX,
@@ -283,6 +284,7 @@ from .const import (
     webio_quickbus_ios,
 )
 from .doorstation import DoorstationTracker
+from .doorstation_plan_hint import DoorstationPlanHint
 from .function_plan_backup import (
     FunctionPlanBackupManager,
     PlanBackupsNotMovedError,
@@ -1301,6 +1303,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass, api, self.server_id, entry.entry_id, listed_plans=self.live_plan_list
         )
         self.unsupported_ios = UnsupportedIoMonitor(hass, api, self.server_id, entry.entry_id)
+        self.doorstation_plan_hint = DoorstationPlanHint(hass, self.server_id, entry.entry_id)
         self.function_plan_backup = FunctionPlanBackupManager(hass, self.server_id, self.function_plan_catalog)
         # Webhook target address of this HA instance; caches the slow homeassistant.<domain> search
         # so the audit on every poll and the sync button don't repeat it.
@@ -1900,6 +1903,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._prune_vanished_states(raw_config, parsed_data)
 
         self._index_ios(final_data)
+        self._update_doorstation_plan_hint(final_data["io"], conf)
         self._update_entity_id_mismatch_issue(conf)
 
         # --- ORPHANED STATISTICS DETECTION ---
@@ -5764,6 +5768,19 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if error != SYSTEM_INFO_CERTIFICATE_CHANGED and not self._doorstations_warned:
             self._doorstations_warned = True
             _LOGGER.warning("[%s] Doorstations not fetched, keeping the known cameras: %s", self.server_id, error)
+
+    def _update_doorstation_plan_hint(self, ios: list[dict[str, Any]], conf: dict[str, Any]) -> None:
+        """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_plan_hint.py).
+
+        Run after _index_ios, so the offline extensions are those of this poll.
+        """
+        self.doorstation_plan_hint.update(
+            doorstations=self.doorstations.known,
+            ios=ios,
+            selected_extensions=conf.get(CONF_FUNCTION_PLAN_IO_EXTENSIONS, []),
+            offline_extensions=self.offline_extensions or set(),
+            import_ios=conf.get(_IMPORT_IOS_KEY, True),
+        )
 
     def _log_unknown_webhook_io(self, warn_key: tuple[str, ...], msg: str, *args: Any) -> None:
         """Warn about the first push of an unknown IO, log every later push of it at DEBUG only.

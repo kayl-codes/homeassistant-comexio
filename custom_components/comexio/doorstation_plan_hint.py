@@ -1,0 +1,134 @@
+"""Repair: a Doorstation whose extension is not in the IO function plan, so its bell never pushes.
+
+Comexio pushes a value only for an IO wired into a managed IO cluster plan, and the extensions that get one are
+the selection of the option ``logikplan_io_extensions``. A Doorstation extension left out of that selection keeps
+its doorbell event silent, and nothing else tells the user. The Repair names those extensions. It goes once they
+are selected, the IO import is switched off, or the Doorstation no longer has a bell or is offline.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+import logging
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+
+from .const import DOMAIN, ISSUE_DOORSTATION_NOT_IN_PLAN, one_line
+from .doorstation import doorbell_ios, doorstation_ext_name
+from .issue_owner import async_create_entry_issue
+
+if TYPE_CHECKING:
+    from aiocomexio.doorstation import Doorstation
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def doorstation_plan_issue_id(server_id: str) -> str:
+    """The Repair's issue id of one server."""
+    return f"{ISSUE_DOORSTATION_NOT_IN_PLAN}_{server_id}"
+
+
+def doorstations_without_plan(
+    doorstations: Mapping[int, Doorstation],
+    ios: Iterable[Mapping[str, Any]],
+    selected_extensions: Iterable[str],
+    offline_extensions: Iterable[str],
+) -> list[str]:
+    """The extension names of the known Doorstations that have a bell but are not in the function plan, sorted.
+
+    A Doorstation counts only with bell buttons among the IOs, with an extension name (None: skipped), when that
+    name is not selected for the IO function plan and the extension is not offline (its hardware is not there).
+    """
+    selected = set(selected_extensions)
+    offline = set(offline_extensions)
+    ios = list(ios)
+    missing: set[str] = set()
+    for doorstation in doorstations.values():
+        if not doorbell_ios(ios, [doorstation.ext_id]):
+            continue
+        name = doorstation_ext_name(doorstation, ios)
+        if name is not None and name not in selected and name not in offline:
+            missing.add(name)
+    return sorted(missing)
+
+
+class DoorstationPlanHint:
+    """Per-entry state: the Repair for Doorstations outside the IO function plan and the names it reports."""
+
+    def __init__(self, hass: HomeAssistant, server_id: str, entry_id: str) -> None:
+        self._hass = hass
+        self._server_id = server_id
+        self._entry_id = entry_id
+        self._reported: tuple[str, ...] = ()
+        self._last_error: str | None = None
+
+    @property
+    def issue_id(self) -> str:
+        return doorstation_plan_issue_id(self._server_id)
+
+    def update(
+        self,
+        *,
+        doorstations: Mapping[int, Doorstation],
+        ios: Iterable[Mapping[str, Any]],
+        selected_extensions: Iterable[str],
+        offline_extensions: Iterable[str],
+        import_ios: bool,
+    ) -> None:
+        """Raise, refresh or clear the Repair after a poll; never raises into the poll."""
+        try:
+            self._update(doorstations, ios, selected_extensions, offline_extensions, import_ios)
+        except Exception as err:
+            # Once per cause with the traceback: a broken row must not flood the log on every poll.
+            if (cause := f"{type(err).__name__}: {err}") != self._last_error:
+                _LOGGER.exception("[%s] Check for Doorstations outside the function plan failed", self._server_id)
+            else:
+                _LOGGER.debug(
+                    "[%s] Check for Doorstations outside the function plan failed again: %s", self._server_id, cause
+                )
+            self._last_error = cause
+        else:
+            self._last_error = None
+
+    def _update(
+        self,
+        doorstations: Mapping[int, Doorstation],
+        ios: Iterable[Mapping[str, Any]],
+        selected_extensions: Iterable[str],
+        offline_extensions: Iterable[str],
+        import_ios: bool,
+    ) -> None:
+        # Without the IO import no IO reaches the bell check, and a bell that is not imported cannot ring anyway.
+        names = (
+            tuple(doorstations_without_plan(doorstations, ios, selected_extensions, offline_extensions))
+            if import_ios
+            else ()
+        )
+        if not names:
+            if self._reported:
+                _LOGGER.info(
+                    "[%s] Repair cleared: every Doorstation with a bell is in the function plan", self._server_id
+                )
+            # Unconditional (a no-op without an issue): an issue raised before an entry reload must be cleared too.
+            ir.async_delete_issue(self._hass, DOMAIN, self.issue_id)
+            self._reported = ()
+            return
+        if names != self._reported:
+            names_text = one_line(", ".join(names))
+            async_create_entry_issue(
+                self._hass,
+                self._entry_id,
+                self.issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_DOORSTATION_NOT_IN_PLAN,
+                translation_placeholders={"server_id": self._server_id, "extensions": names_text},
+            )
+            _LOGGER.warning(
+                "[%s] Doorstation extension(s) not in the IO function plan, their bell does not ring (see Repairs): %s",
+                self._server_id,
+                names_text,
+            )
+        self._reported = names
