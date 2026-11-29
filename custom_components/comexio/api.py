@@ -105,6 +105,7 @@ from .const import (
     WEBIO_DEVICE_NAME_KNX_LOOPBACK,
     IoPlanKind,
     category_by_fub_module_type,
+    flag_momentary_io_exceptions,
     function_plan_id,
     function_plan_ids,
     function_plan_info,
@@ -1898,6 +1899,9 @@ class ComexioAPI:
             knx_live_states=knx_live_states,
             knx_dpt_catalog=knx_dpt_catalog,
         )
+        # The key presses aiocomexio does not flag `momentary` yet (const.MOMENTARY_IO_EXCEPTIONS): only the raw
+        # config names an extension's type, which the rule needs.
+        flag_momentary_io_exceptions(data["io"], conf.get("FubModules"))
         # Quickbus IOs (Multitouch gestures, motion sensors, ...) move to their own key: every IO code
         # path keys an IO by ext_name + identifier, which their G1/TL1/R repeat per device (see
         # QUICKBUS_IO_DATA_KEY). io_all keeps them for plan labels.

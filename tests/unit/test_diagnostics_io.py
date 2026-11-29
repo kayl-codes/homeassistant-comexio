@@ -30,6 +30,9 @@ METER_OUTPUT = {"is_binary": False, "is_input": False, "unit": "kWh"}
     ("fields", "include_offline", "platform", "skipped"),
     [
         ({}, False, "binary_sensor", None),
+        # A writable digital IO Comexio resets by itself (aiocomexio's `momentary` flag) is a button, not a switch.
+        ({"is_input": False, "momentary": True}, False, "button", None),
+        ({"is_input": False}, False, "switch", None),
         ({"offline": True}, False, None, SKIPPED_OFFLINE_EXTENSION),
         ({"offline": True}, True, "binary_sensor", None),
         (METER_OUTPUT, True, None, REASON_MEASUREMENT_OUTPUT),
