@@ -1,9 +1,10 @@
 """Doorstation plan hint: which Doorstations have a bell while their extension is outside the IO function plan."""
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from aiocomexio.doorstation import Doorstation
 import pytest
@@ -254,6 +255,7 @@ def test_a_doorstation_that_comes_back_after_the_repair_was_cleared_warns_again(
 
 def _coordinator(tracker: DoorstationTracker) -> SimpleNamespace:
     return SimpleNamespace(
+        server_id=SERVER,
         doorstations=tracker,
         doorstation_plan_hint=MagicMock(),
         config_entry=SimpleNamespace(data={}, options={}),
@@ -265,10 +267,71 @@ def test_the_coordinator_leaves_the_hint_alone_until_a_doorstation_read_answered
     # After a reload the tracker is empty: a failed first read must not clear a Repair that still holds.
     tracker = DoorstationTracker()
     coordinator = _coordinator(tracker)
+    options = coordinator.config_entry.options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [])
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options)
     coordinator.doorstation_plan_hint.update.assert_not_called()
 
     tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [])
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options)
     coordinator.doorstation_plan_hint.update.assert_called_once()
+
+
+def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_the_poll() -> None:
+    # The poll's IO list was built with the old options: an IO import switched on meanwhile would clear the Repair.
+    tracker = DoorstationTracker()
+    tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
+    coordinator = _coordinator(tracker)
+    options_at_poll = {"import_ios": False}
+    coordinator.config_entry.options = {"import_ios": True}
+
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options_at_poll)
+
+    coordinator.doorstation_plan_hint.update.assert_not_called()
+
+
+def test_a_poll_hands_the_hint_the_options_it_started_with() -> None:
+    # Taken before the fetch: options saved while it runs must reach the hint as a change, not as the poll's own.
+    original = {"import_ios": False}
+    saved_meanwhile = {"import_ios": True}
+
+    async def fetch() -> dict[str, Any]:
+        coordinator.config_entry.options = saved_meanwhile
+        return {"io": []}
+
+    coordinator = SimpleNamespace(
+        server_id=SERVER,
+        config_entry=SimpleNamespace(data={}, options=original),
+        api=SimpleNamespace(certificate_mismatch_count=0, session_is_gone=False),
+        onewire_status=None,
+        in_sync=False,
+        _full_poll_running=False,
+        _scraped_config=None,
+        _last_poll_scraped=False,
+        _polled_plan_ids=None,
+        _async_fetch_and_audit=fetch,
+        _async_refresh_system_info_storage=AsyncMock(),
+        _async_refresh_onewire_status=AsyncMock(),
+        _async_refresh_doorstations=AsyncMock(),
+        _update_doorstation_plan_hint=MagicMock(),
+        _track_plan_list_read=MagicMock(),
+        _schedule_full_setup=MagicMock(),
+        _merge_onewire_values=MagicMock(),
+    )
+
+    asyncio.run(ComexioCoordinator._async_run_update(coordinator))
+
+    assert coordinator._update_doorstation_plan_hint.call_args.args[1] is original
+
+
+def test_the_coordinator_reads_the_selection_and_the_import_from_the_options_of_the_poll() -> None:
+    tracker = DoorstationTracker()
+    tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
+    coordinator = _coordinator(tracker)
+    options = {"import_ios": False, "logikplan_io_extensions": [NAME]}
+    coordinator.config_entry.options = options
+
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options)
+
+    kwargs = coordinator.doorstation_plan_hint.update.call_args.kwargs
+    assert (kwargs["selected_extensions"], kwargs["import_ios"]) == ([NAME], False)

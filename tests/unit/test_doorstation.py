@@ -110,6 +110,8 @@ def test_a_failed_doorstation_read_does_not_answer() -> None:
     for _ in range(DOORSTATION_EMPTY_POLLS_BEFORE_DROP):
         asyncio.run(ComexioCoordinator._async_refresh_doorstations(coordinator))
 
+    # Each refresh really read and failed: a refresh that returned early would leave answered False too.
+    assert coordinator.api.get_doorstations.await_count == DOORSTATION_EMPTY_POLLS_BEFORE_DROP
     assert coordinator.doorstations.answered is False
 
 

@@ -1740,6 +1740,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         mismatches_before = self.api.certificate_mismatch_count
         onewire_status_before = self.onewire_status
         fetched = False
+        # Taken before the fetch: the poll builds its IO list from these options (or newer ones, which then differ).
+        options_at_poll = self.config_entry.options
         try:
             data = await self._async_fetch_and_audit()
             fetched = True
@@ -1752,7 +1754,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_refresh_system_info_storage()
                 await self._async_refresh_onewire_status(data.get(ONEWIRE_DATA_KEY, []))
                 await self._async_refresh_doorstations()
-                self._update_doorstation_plan_hint(data.get("io", []))
+                self._update_doorstation_plan_hint(data.get("io", []), options_at_poll)
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -5769,22 +5771,28 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._doorstations_warned = True
             _LOGGER.warning("[%s] Doorstations not fetched, keeping the known cameras: %s", self.server_id, error)
 
-    def _update_doorstation_plan_hint(self, ios: list[dict[str, Any]]) -> None:
+    def _update_doorstation_plan_hint(self, ios: list[dict[str, Any]], options_at_poll: Mapping[str, Any]) -> None:
         """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_plan_hint.py).
 
         Runs after the Doorstations of this poll are read (_async_refresh_doorstations) and the IOs are indexed
         (offline extensions), so a first poll already sees both. Not before the Doorstation reads of this run can
         be trusted (DoorstationTracker.answered): after a reload the tracker starts empty, and a failed or a single
-        empty first read would clear a Repair that still holds.
+        empty first read would clear a Repair that still holds. Not when the options changed during the poll
+        (identity, like the ignore-list audit): its IO list then belongs to the old ones, an IO import switched on
+        meanwhile would clear the Repair. The next poll checks afresh (or the reload an options-flow save starts);
+        an option the poll writes itself (ignore-list cleanup) skips the hint of that one poll only.
         """
         if not self.doorstations.answered:
             return
-        conf = {**self.config_entry.data, **self.config_entry.options}
+        if self.config_entry.options is not options_at_poll:
+            _LOGGER.debug("[%s] Doorstation plan hint skipped: the options changed during the poll", self.server_id)
+            return
+        conf = {**self.config_entry.data, **options_at_poll}
         self.doorstation_plan_hint.update(
             doorstations=self.doorstations.known,
             ios=ios,
             # From the options alone, like managed_io_groups: the same selection decides what gets wired.
-            selected_extensions=self.config_entry.options.get(CONF_FUNCTION_PLAN_IO_EXTENSIONS, []),
+            selected_extensions=options_at_poll.get(CONF_FUNCTION_PLAN_IO_EXTENSIONS, []),
             offline_extensions=self.offline_extensions or set(),
             import_ios=conf.get(_IMPORT_IOS_KEY, True),
         )
