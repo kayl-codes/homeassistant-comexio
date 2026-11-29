@@ -187,6 +187,23 @@ def test_a_failing_check_names_the_repair_it_leaves_standing(
     assert f"Repair left as of the last check: {NAME}" in caplog.text
 
 
+def test_a_check_that_fails_before_any_worked_touches_no_repair(
+    raised: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # After a reload: a Repair raised before it may still stand, a broken first check must neither clear nor raise it.
+    def broken(*_: Any) -> list[str]:
+        raise ValueError("broken")
+
+    monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    with caplog.at_level(logging.ERROR):
+        _update(hint)
+
+    raised.assert_not_called()
+    hint_module.ir.async_delete_issue.assert_not_called()
+    assert "Repair left as of the last check: none recorded in this run" in caplog.text
+
+
 def test_a_check_that_works_again_lets_the_same_error_class_log_its_traceback_again(
     raised: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

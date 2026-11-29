@@ -106,7 +106,9 @@ def test_a_failed_doorstation_read_does_not_answer() -> None:
         _doorstations_warned=False,
     )
 
-    asyncio.run(ComexioCoordinator._async_refresh_doorstations(coordinator))
+    # As many failures as empty reads it takes to answer: a failure must not count as an empty read.
+    for _ in range(DOORSTATION_EMPTY_POLLS_BEFORE_DROP):
+        asyncio.run(ComexioCoordinator._async_refresh_doorstations(coordinator))
 
     assert coordinator.doorstations.answered is False
 
