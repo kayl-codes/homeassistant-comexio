@@ -24,7 +24,7 @@ from tests.common import load_json_fixture
 from .conftest import SERVER_ID
 
 # A Multiroom-Server (extension type 32: Next1 is a key press aiocomexio knows) and a Doorstation (type 16:
-# Screenshot1 is on the exception list of const.MOMENTARY_IO_EXCEPTIONS); each also has a plain relay.
+# Screenshot1 is in const.MOMENTARY_IO_EXCEPTIONS for that type); each also has a plain relay.
 MULTIROOM = {
     "extension": {"Id": 9, "Name": "MR", "Identifier": "9009-0001-0002", "TypeId": 32},
     "inoutput": {
@@ -127,10 +127,15 @@ async def test_a_refused_press_is_reported(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, mock_comexio_api: list[ComexioAPI]
 ) -> None:
     await _setup(hass, mock_config_entry)
-    mock_comexio_api[0].set_value.return_value = False
+    api = mock_comexio_api[0]
+    api.set_value.reset_mock()
+    api.set_value.return_value = False
 
     with pytest.raises(HomeAssistantError, match="Failed to press IO DS1 Screenshot1"):
         await hass.services.async_call(BUTTON_DOMAIN, SERVICE_PRESS, {"entity_id": SCREENSHOT_BUTTON}, blocking=True)
+
+    # The error follows the refused write, not the press as such.
+    api.set_value.assert_awaited_once_with("io", "101", 1, "DS1", "Screenshot1", repeat=False)
 
 
 @pytest.mark.usefixtures("mock_comexio_api")
@@ -162,15 +167,20 @@ async def test_a_pushed_value_of_a_key_press_changes_no_state_and_fails_nothing(
     mock_config_entry: MockConfigEntry,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The Web-IO command of Next1 pushes its value; the button has no state to take it, and nothing breaks."""
+    """The Web-IO command of Next1 pushes its value; the coordinator takes it, the button has no state to take it."""
     await _setup(hass, mock_config_entry)
+    coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+    state_before = hass.states.get(NEXT_BUTTON).state
     client = await hass_client_no_auth()
 
     response = await client.post(WEBHOOK_URL, json={"type": "io", "ext": "MR", "io": "Next1", "value": 1})
     await hass.async_block_till_done()
 
     assert response.status == 200
-    assert hass.states.get(NEXT_BUTTON).state != STATE_UNAVAILABLE
+    # The push reached the coordinator: a handler that dropped it would leave the polled 0.
+    assert coordinator.io_states["91"] == 1
+    assert hass.states.get(NEXT_BUTTON).state == state_before
+    assert state_before != STATE_UNAVAILABLE
     assert "Traceback" not in caplog.text
 
 

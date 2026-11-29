@@ -4,7 +4,7 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_ON, EntityCategory
+from homeassistant.const import STATE_ON, EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -64,7 +64,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             ComexioIOSwitch(coordinator, coordinator.server_id, io)
             for io in coordinator.data.get("io", [])
             # io_platform: a key press Comexio resets itself (momentary) is a button (button.py), not a switch.
-            if io_platform(io) == "switch" and not offline_io_skipped(io, include_offline)
+            if io_platform(io) == Platform.SWITCH and not offline_io_skipped(io, include_offline)
         )
 
     entities.extend(

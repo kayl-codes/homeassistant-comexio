@@ -19,7 +19,7 @@ import re
 from typing import TYPE_CHECKING, Any, Protocol
 
 from aiocomexio import __version__ as AIOCOMEXIO_VERSION
-from homeassistant.const import __version__ as HA_VERSION
+from homeassistant.const import Platform, __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
@@ -99,11 +99,11 @@ def io_platform(io: Mapping[str, Any]) -> str | None:
     if unsupported_io_reason(io):
         return None
     if io_is_momentary(io):
-        return "button"
+        return Platform.BUTTON.value
     is_input = io.get("is_input", True)
     if io.get("is_binary"):
-        return "binary_sensor" if is_input else "switch"
-    return "sensor" if is_input else "number"
+        return Platform.BINARY_SENSOR.value if is_input else Platform.SWITCH.value
+    return Platform.SENSOR.value if is_input else Platform.NUMBER.value
 
 
 def io_has_entity(io: Mapping[str, Any], include_offline: bool) -> bool:

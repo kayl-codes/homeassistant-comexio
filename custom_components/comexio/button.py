@@ -14,7 +14,7 @@ import aiohttp
 from homeassistant.components import persistent_notification
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_platform, entity_registry as er, issue_registry as ir
@@ -669,7 +669,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         entities.extend(
             ComexioIOButton(coordinator, coordinator.server_id, io)
             for io in coordinator.data.get("io", [])
-            if io_platform(io) == "button" and not offline_io_skipped(io, include_offline)
+            if io_platform(io) == Platform.BUTTON and not offline_io_skipped(io, include_offline)
         )
 
     async_add_entities(entities)
