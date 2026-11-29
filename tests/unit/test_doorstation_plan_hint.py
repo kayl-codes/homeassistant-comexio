@@ -187,6 +187,40 @@ def test_a_failing_check_names_the_repair_it_leaves_standing(
     assert f"Repair left as of the last check: {NAME}" in caplog.text
 
 
+def test_a_check_that_works_again_lets_the_same_error_class_log_its_traceback_again(
+    raised: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    real = hint_module.doorstations_without_plan
+
+    def broken(*_: Any) -> list[str]:
+        raise ValueError("broken")
+
+    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    with caplog.at_level(logging.ERROR):
+        monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+        _update(hint)
+        monkeypatch.setattr(hint_module, "doorstations_without_plan", real)
+        _update(hint)
+        monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+        _update(hint)
+
+    assert [r.levelno for r in caplog.records].count(logging.ERROR) == 2
+
+
+def test_a_failing_delete_does_not_report_the_repair_as_cleared(
+    raised: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    _update(hint)
+    hint_module.ir.async_delete_issue.side_effect = RuntimeError("registry gone")
+
+    with caplog.at_level(logging.INFO):
+        _update(hint, import_ios=False)
+
+    assert "Repair cleared" not in caplog.text
+    assert f"Repair left as of the last check: {NAME}" in caplog.text
+
+
 def test_a_doorstation_that_comes_back_after_the_repair_was_cleared_warns_again(
     raised: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -218,6 +252,6 @@ def test_the_coordinator_leaves_the_hint_alone_until_a_doorstation_read_answered
     ComexioCoordinator._update_doorstation_plan_hint(coordinator, [])
     coordinator.doorstation_plan_hint.update.assert_not_called()
 
-    tracker.update({})
+    tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
     ComexioCoordinator._update_doorstation_plan_hint(coordinator, [])
     coordinator.doorstation_plan_hint.update.assert_called_once()

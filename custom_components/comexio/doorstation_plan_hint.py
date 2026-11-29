@@ -88,7 +88,7 @@ class DoorstationPlanHint:
                 _LOGGER.exception(
                     "[%s] Doorstation function plan check failed; Repair left as of the last check: %s",
                     self._server_id,
-                    one_line(", ".join(self._reported)) or "none",
+                    one_line(", ".join(self._reported)) or "none recorded in this run",
                 )
             else:
                 _LOGGER.debug(

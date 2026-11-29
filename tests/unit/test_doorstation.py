@@ -77,13 +77,38 @@ def test_empty_polls_without_known_doorstations_change_nothing() -> None:
     assert tracker.known == {}
 
 
-def test_the_tracker_has_answered_after_the_first_read_even_an_empty_one() -> None:
+def test_the_tracker_has_answered_after_a_read_that_found_a_doorstation() -> None:
     tracker = DoorstationTracker()
     assert tracker.answered is False
 
+    tracker.update({14: _doorstation()})
+
+    assert tracker.answered is True
+
+
+def test_empty_reads_answer_only_after_as_many_as_drop_known_doorstations() -> None:
+    # A single empty read may be a page that changed: it proves no more than it would drop.
+    tracker = DoorstationTracker()
+
+    for _ in range(DOORSTATION_EMPTY_POLLS_BEFORE_DROP - 1):
+        tracker.update({})
+        assert tracker.answered is False
     tracker.update({})
 
     assert tracker.answered is True
+
+
+def test_a_failed_doorstation_read_does_not_answer() -> None:
+    coordinator = SimpleNamespace(
+        server_id=SERVER,
+        api=SimpleNamespace(get_doorstations=AsyncMock(return_value=(None, "timed out"))),
+        doorstations=DoorstationTracker(),
+        _doorstations_warned=False,
+    )
+
+    asyncio.run(ComexioCoordinator._async_refresh_doorstations(coordinator))
+
+    assert coordinator.doorstations.answered is False
 
 
 # --- the extension name -------------------------------------------------------------------------------------------
