@@ -84,6 +84,7 @@ from .entity import track_quickbus_devices
 from .media_source import DoorstationPictureView, forget_gallery_read_slots
 from .orphaned_statistics import find_unit_mismatches, legacy_statistic_prefixes
 from .reference_monitor import async_integration_version
+from .repairs import count_referencing_automations_and_scripts
 from .services import async_setup_services
 from .unsupported_ios import io_has_entity, io_platform, unsupported_io_issue_id
 from .webhook_security import WebhookSecurity, legacy_webhook_id, webhook_security_store
@@ -671,15 +672,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 _LOGGER.debug("Cleaning up orphaned entity: %s (Unique ID: %s)", entity_entry.entity_id, uid)
             ent_reg.async_remove(entity_entry.entity_id)
         elif uid in expected_platform and entity_entry.domain != expected_platform[uid]:
-            # Info, not debug: the user's entity_id changes domain (a switch of a key-press IO becomes a button), and
-            # an automation that still calls the old one should find the reason in the log.
-            _LOGGER.info(
-                "Removing stale-platform entity: %s (was %s, now %s)",
-                entity_entry.entity_id,
-                entity_entry.domain,
-                expected_platform[uid],
-            )
-            ent_reg.async_remove(entity_entry.entity_id)
+            _remove_stale_platform_entity(hass, ent_reg, entity_entry, expected_platform[uid])
 
     # Remove sub-devices that have no entities left (e.g. offline extension modules).
     # Skipped when include_offline_extensions is enabled — devices stay visible as unavailable.
@@ -919,6 +912,29 @@ def _migrate_webio_range_check_entity_id(hass: HomeAssistant, server_id: str) ->
         _LOGGER.exception("[%s] Failed to migrate entity_id '%s' -> '%s'", server_id, old_entity_id, target_entity_id)
         return
     _LOGGER.info("[%s] Migrated entity_id '%s' -> '%s'", server_id, old_entity_id, target_entity_id)
+
+
+def _remove_stale_platform_entity(
+    hass: HomeAssistant, ent_reg: er.EntityRegistry, entity_entry: er.RegistryEntry, new_domain: str
+) -> None:
+    """Remove an entity whose IO now belongs to another domain and log who still refers to its old entity_id.
+
+    The entity_id changes domain (a switch of a key-press IO becomes a button) and cannot keep its name, so an
+    automation or script that still uses it stops resolving. Home Assistant does not rewrite those references; the
+    line names how many there are (a lower bound: templates are not detected) so the user finds what to update.
+    "?" means it could not be checked, which is reported like a hit.
+    """
+    references = count_referencing_automations_and_scripts(hass, [entity_entry.entity_id])
+    _LOGGER.log(
+        logging.INFO if references == "0" else logging.WARNING,
+        "Removing stale-platform entity: %s (was %s, now %s); automations/scripts referencing it: %s "
+        "(? = could not be checked)",
+        entity_entry.entity_id,
+        entity_entry.domain,
+        new_domain,
+        references,
+    )
+    ent_reg.async_remove(entity_entry.entity_id)
 
 
 def _delete_stale_statistics_issues(hass: HomeAssistant, statistic_ids: Iterable[str]) -> int:

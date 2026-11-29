@@ -5,7 +5,9 @@ these tests cover what the platforms and the cleanup make of it: the entities, t
 """
 
 import copy
+import logging
 from typing import Any
+from unittest.mock import patch
 
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
@@ -185,8 +187,16 @@ async def test_a_pushed_value_of_a_key_press_changes_no_state_and_fails_nothing(
 
 
 @pytest.mark.usefixtures("mock_comexio_api")
+@pytest.mark.parametrize(
+    ("references", "level"),
+    [("0", logging.INFO), ("2", logging.WARNING), ("?", logging.WARNING)],
+)
 async def test_the_switch_an_earlier_version_made_of_such_an_io_is_removed(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+    references: str,
+    level: int,
 ) -> None:
     mock_config_entry.add_to_hass(hass)
     registry = er.async_get(hass)
@@ -194,8 +204,19 @@ async def test_the_switch_an_earlier_version_made_of_such_an_io_is_removed(
         SWITCH_DOMAIN, DOMAIN, f"comexio_{SERVER_ID}_mr_next1", config_entry=mock_config_entry
     )
 
-    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
-    await hass.async_block_till_done()
+    # The count itself is HA's lookup (tests/unit/test_repairs_*); here only what the cleanup makes of it.
+    with (
+        caplog.at_level(logging.INFO, logger="custom_components.comexio"),
+        patch("custom_components.comexio.count_referencing_automations_and_scripts", return_value=references) as count,
+    ):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
 
     assert registry.async_get(old_switch.entity_id) is None
     assert NEXT_BUTTON in _entity_ids(hass, mock_config_entry, BUTTON_DOMAIN)
+    count.assert_called_once_with(hass, [old_switch.entity_id])
+    lines = [r for r in caplog.records if "Removing stale-platform entity" in r.getMessage()]
+    assert len(lines) == 1
+    assert lines[0].levelno == level
+    assert old_switch.entity_id in lines[0].getMessage()
+    assert f"referencing it: {references}" in lines[0].getMessage()
