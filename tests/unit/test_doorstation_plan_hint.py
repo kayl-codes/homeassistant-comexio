@@ -129,6 +129,21 @@ def test_the_repair_is_written_on_every_poll_but_the_warning_only_when_the_names
     assert [r.levelno for r in caplog.records].count(logging.WARNING) == 2
 
 
+def test_an_extension_name_reaches_the_repair_as_literal_markdown_and_the_log_as_it_is(
+    raised: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    crafted = "[click](https://evil.example)"
+
+    with caplog.at_level(logging.WARNING):
+        _update(hint, names=(NAME, crafted))
+
+    # Each name escaped on its own, the separator left as it is.
+    placeholder = raised.call_args.kwargs["translation_placeholders"]["extensions"]
+    assert placeholder == r"DOOR, \[click\]\(https\://evil\.example\)"
+    assert crafted in caplog.text
+
+
 def test_the_repair_is_cleared_when_no_doorstation_is_left_or_the_io_import_is_off(
     raised: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -226,11 +241,13 @@ def test_a_check_that_works_again_lets_the_same_error_class_log_its_traceback_ag
 
 
 def test_a_failing_delete_does_not_report_the_repair_as_cleared(
-    raised: MagicMock, caplog: pytest.LogCaptureFixture
+    raised: MagicMock, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
     _update(hint)
-    hint_module.ir.async_delete_issue.side_effect = RuntimeError("registry gone")
+    failing_registry = MagicMock()
+    failing_registry.async_delete_issue.side_effect = RuntimeError("registry gone")
+    monkeypatch.setattr(hint_module, "ir", failing_registry)
 
     with caplog.at_level(logging.INFO):
         _update(hint, import_ios=False)

@@ -18,6 +18,7 @@ from homeassistant.helpers import issue_registry as ir
 from .const import DOMAIN, ISSUE_DOORSTATION_NOT_IN_PLAN, one_line
 from .doorstation import doorbell_ios, doorstation_ext_name
 from .issue_owner import async_create_entry_issue
+from .unsupported_ios import markdown_text
 
 if TYPE_CHECKING:
     from aiocomexio.doorstation import Doorstation
@@ -121,6 +122,8 @@ class DoorstationPlanHint:
             self._reported = ()
             return
         names_text = one_line(", ".join(names))
+        # The Repair renders Markdown: an extension name set in Comexio must stay text, never become a link.
+        names_markdown = ", ".join(markdown_text(name) for name in names)
         # Re-created on every poll, like the unsupported-IO repair: async_create_issue updates the issue in place,
         # so one removed behind our back (or by a reload) comes back while the cause stays; one the user ignored
         # stays ignored (Home Assistant keeps its dismissed_version).
@@ -131,7 +134,7 @@ class DoorstationPlanHint:
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key=ISSUE_DOORSTATION_NOT_IN_PLAN,
-            translation_placeholders={"server_id": self._server_id, "extensions": names_text},
+            translation_placeholders={"server_id": self._server_id, "extensions": names_markdown},
         )
         if names != self._reported:
             _LOGGER.warning(

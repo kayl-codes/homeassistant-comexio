@@ -28,8 +28,9 @@ class DoorstationTracker:
     def answered(self) -> bool:
         """True once the reads of this run can be trusted to say which Doorstations there are.
 
-        A read that found one, or DOORSTATION_EMPTY_POLLS_BEFORE_DROP empty ones in a row (the same proof that drops
-        known Doorstations): a single empty read may be a page that changed, and a failed read is no answer at all.
+        A read that found one, or DOORSTATION_EMPTY_POLLS_BEFORE_DROP empty ones without a find between them (the
+        same proof that drops known Doorstations): a single empty read may be a page that changed, and a failed read
+        is no answer at all, so it neither counts nor interrupts the series (see update).
         """
         return self._answered
 
