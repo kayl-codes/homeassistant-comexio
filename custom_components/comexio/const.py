@@ -1,5 +1,5 @@
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 import logging
 import re
@@ -7,7 +7,7 @@ from typing import Any
 
 # Pure Comexio/KNX domain tables live in aiocomexio and are re-exported here, so the platforms
 # keep importing them from const.
-from aiocomexio.config import ParseOptions
+from aiocomexio.config import ParseOptions, iter_group
 from aiocomexio.const import (
     MARKER_KNX_BRIDGE_SUFFIX_RE as MARKER_KNX_BRIDGE_SUFFIX_RE,
     MARKER_READ_ONLY_SUFFIX as MARKER_READ_ONLY_SUFFIX,
@@ -1315,6 +1315,70 @@ def offline_io_skipped(io: Mapping[str, Any], include_offline: bool) -> bool:
         and not include_offline
         and not str(io.get("ext_name", "")).startswith(OFFLINE_EXTENSION_PREFIXES_ALWAYS_INCLUDED)
     )
+
+
+# Per extension TypeId (canonical text), the identifiers (upper case) of writable IOs that Comexio resets to 0 by
+# itself right after a 1, though aiocomexio does not flag them `momentary` yet. flag_momentary_io_exceptions sets the
+# flag for them, so each gets a button instead of a switch (io_is_momentary). Keyed by device type like aiocomexio's
+# own rule (_MOMENTARY_IO_RES): another module's IO of the same name stays what it is.
+# "16": the Doorstation, "SCREENSHOT1" its screenshot trigger. Drop the entry once the pinned aiocomexio flags it.
+# The IO field aiocomexio sets for a key press and flag_momentary_io_exceptions sets for its exceptions.
+IO_MOMENTARY_KEY = "momentary"
+MOMENTARY_IO_EXCEPTIONS: Mapping[str, frozenset[str]] = {"16": frozenset({"SCREENSHOT1"})}
+# Longest id taken as canonical text; a longer digit string is no id (aiocomexio's _strict_id caps the same way).
+_MAX_TYPE_ID_DIGITS = 18
+
+
+def _canonical_type_id(value: Any) -> str | None:
+    """An extension TypeId as canonical text (16, "16" and "016" are "16"); None if it is no id."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if 0 <= value < 10**_MAX_TYPE_ID_DIGITS else None
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= _MAX_TYPE_ID_DIGITS:
+        return str(int(value))
+    return None
+
+
+def extension_type_ids(fub_modules: Any) -> dict[str, str]:
+    """The TypeId of each extension in a raw config's $FubModules, keyed by its group key (the IOs' ext_id)."""
+    group = fub_modules.get("1") if isinstance(fub_modules, Mapping) else None
+    type_ids: dict[str, str] = {}
+    for ext_id, ext_content in iter_group(group):
+        meta = ext_content.get("extension") if isinstance(ext_content, Mapping) else None
+        if isinstance(meta, Mapping) and (type_id := _canonical_type_id(meta.get("TypeId"))) is not None:
+            type_ids[ext_id] = type_id
+    return type_ids
+
+
+def flag_momentary_io_exceptions(ios: Iterable[MutableMapping[str, Any]], fub_modules: Any) -> None:
+    """Flag `momentary` on the IOs of MOMENTARY_IO_EXCEPTIONS, the key presses aiocomexio does not flag yet.
+
+    By the same rule as aiocomexio's flag: the extension's type and the identifier, for a writable IO that is no
+    Quickbus IO (its identifier repeats per device); the IO type table is not asked.
+    """
+    type_ids = extension_type_ids(fub_modules)
+    for io in ios:
+        identifiers = MOMENTARY_IO_EXCEPTIONS.get(type_ids.get(str(io.get("ext_id")), ""), frozenset())
+        if (
+            str(io.get("identifier", "")).upper() in identifiers
+            and io.get("quickbus") is None
+            and not io.get("is_input", True)
+        ):
+            io[IO_MOMENTARY_KEY] = True
+
+
+def io_is_momentary(io: Mapping[str, Any]) -> bool:
+    """True for a writable IO that Comexio resets to 0 by itself after a 1: a key press, not a switch.
+
+    The `momentary` flag: aiocomexio's (a Multiroom-Server's Next1/Prev1/Play1/Pause1/Toggle1, a Touchpanel's
+    DisplayOn1) or flag_momentary_io_exceptions' (a Doorstation's Screenshot1). Both go by device type and
+    identifier alone, so the flag holds even where the IO type table has no row. A Quickbus IO is never one: its
+    identifier repeats per device and the Comexio API refuses its writes.
+    """
+    if io.get("quickbus") is not None or io.get("is_input", True):
+        return False
+    return bool(io.get(IO_MOMENTARY_KEY))
 
 
 def io_type(io: Mapping[str, Any]) -> str:
