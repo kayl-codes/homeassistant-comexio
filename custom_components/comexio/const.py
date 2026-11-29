@@ -1322,6 +1322,8 @@ def offline_io_skipped(io: Mapping[str, Any], include_offline: bool) -> bool:
 # flag for them, so each gets a button instead of a switch (io_is_momentary). Keyed by device type like aiocomexio's
 # own rule (_MOMENTARY_IO_RES): another module's IO of the same name stays what it is.
 # "16": the Doorstation, "SCREENSHOT1" its screenshot trigger. Drop the entry once the pinned aiocomexio flags it.
+# The IO field aiocomexio sets for a key press and flag_momentary_io_exceptions sets for its exceptions.
+IO_MOMENTARY_KEY = "momentary"
 MOMENTARY_IO_EXCEPTIONS: Mapping[str, frozenset[str]] = {"16": frozenset({"SCREENSHOT1"})}
 # Longest id taken as canonical text; a longer digit string is no id (aiocomexio's _strict_id caps the same way).
 _MAX_TYPE_ID_DIGITS = 18
@@ -1363,7 +1365,7 @@ def flag_momentary_io_exceptions(ios: Iterable[MutableMapping[str, Any]], fub_mo
             and io.get("quickbus") is None
             and not io.get("is_input", True)
         ):
-            io["momentary"] = True
+            io[IO_MOMENTARY_KEY] = True
 
 
 def io_is_momentary(io: Mapping[str, Any]) -> bool:
@@ -1376,7 +1378,7 @@ def io_is_momentary(io: Mapping[str, Any]) -> bool:
     """
     if io.get("quickbus") is not None or io.get("is_input", True):
         return False
-    return bool(io.get("momentary"))
+    return bool(io.get(IO_MOMENTARY_KEY))
 
 
 def io_type(io: Mapping[str, Any]) -> str:
