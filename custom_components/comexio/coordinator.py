@@ -1752,6 +1752,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_refresh_system_info_storage()
                 await self._async_refresh_onewire_status(data.get(ONEWIRE_DATA_KEY, []))
                 await self._async_refresh_doorstations()
+                self._update_doorstation_plan_hint(data.get("io", []))
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -1903,7 +1904,6 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._prune_vanished_states(raw_config, parsed_data)
 
         self._index_ios(final_data)
-        self._update_doorstation_plan_hint(final_data["io"], conf)
         self._update_entity_id_mismatch_issue(conf)
 
         # --- ORPHANED STATISTICS DETECTION ---
@@ -5769,11 +5769,13 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._doorstations_warned = True
             _LOGGER.warning("[%s] Doorstations not fetched, keeping the known cameras: %s", self.server_id, error)
 
-    def _update_doorstation_plan_hint(self, ios: list[dict[str, Any]], conf: dict[str, Any]) -> None:
+    def _update_doorstation_plan_hint(self, ios: list[dict[str, Any]]) -> None:
         """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_plan_hint.py).
 
-        Run after _index_ios, so the offline extensions are those of this poll.
+        Runs after the Doorstations of this poll are read (_async_refresh_doorstations) and the IOs are indexed
+        (offline extensions), so a first poll already sees both.
         """
+        conf = {**self.config_entry.data, **self.config_entry.options}
         self.doorstation_plan_hint.update(
             doorstations=self.doorstations.known,
             ios=ios,
