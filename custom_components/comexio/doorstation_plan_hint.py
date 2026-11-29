@@ -62,7 +62,7 @@ class DoorstationPlanHint:
         self._server_id = server_id
         self._entry_id = entry_id
         self._reported: tuple[str, ...] = ()
-        self._last_error: str | None = None
+        self._logged_errors: set[str] = set()
 
     @property
     def issue_id(self) -> str:
@@ -81,16 +81,21 @@ class DoorstationPlanHint:
         try:
             self._update(doorstations, ios, selected_extensions, offline_extensions, import_ios)
         except Exception as err:
-            # Once per error class with the traceback (never the message: it may name an IO and change per poll).
-            if (cause := type(err).__name__) != self._last_error:
-                _LOGGER.exception("[%s] Check for Doorstations outside the function plan failed", self._server_id)
+            # Once per error class until a check works again, with the traceback (never keyed by the message: it
+            # may name an IO and change per poll; a set, so two classes taking turns do not log every poll).
+            if (cause := type(err).__name__) not in self._logged_errors:
+                self._logged_errors.add(cause)
+                _LOGGER.exception(
+                    "[%s] Doorstation function plan check failed; Repair left as of the last check: %s",
+                    self._server_id,
+                    one_line(", ".join(self._reported)) or "none",
+                )
             else:
                 _LOGGER.debug(
                     "[%s] Check for Doorstations outside the function plan failed again: %s", self._server_id, cause
                 )
-            self._last_error = cause
         else:
-            self._last_error = None
+            self._logged_errors.clear()
 
     def _update(
         self,
@@ -107,17 +112,18 @@ class DoorstationPlanHint:
             else ()
         )
         if not names:
+            # Unconditional (a no-op without an issue): an issue raised before an entry reload must be cleared too.
+            ir.async_delete_issue(self._hass, DOMAIN, self.issue_id)
             if self._reported:
                 _LOGGER.info(
                     "[%s] Repair cleared: every Doorstation with a bell is in the function plan", self._server_id
                 )
-            # Unconditional (a no-op without an issue): an issue raised before an entry reload must be cleared too.
-            ir.async_delete_issue(self._hass, DOMAIN, self.issue_id)
             self._reported = ()
             return
         names_text = one_line(", ".join(names))
         # Re-created on every poll, like the unsupported-IO repair: async_create_issue updates the issue in place,
-        # so one dismissed or removed behind our back (or by a reload) comes back while the cause stays.
+        # so one removed behind our back (or by a reload) comes back while the cause stays; one the user ignored
+        # stays ignored (Home Assistant keeps its dismissed_version).
         async_create_entry_issue(
             self._hass,
             self._entry_id,

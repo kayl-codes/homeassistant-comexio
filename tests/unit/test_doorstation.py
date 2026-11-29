@@ -77,6 +77,15 @@ def test_empty_polls_without_known_doorstations_change_nothing() -> None:
     assert tracker.known == {}
 
 
+def test_the_tracker_has_answered_after_the_first_read_even_an_empty_one() -> None:
+    tracker = DoorstationTracker()
+    assert tracker.answered is False
+
+    tracker.update({})
+
+    assert tracker.answered is True
+
+
 # --- the extension name -------------------------------------------------------------------------------------------
 
 

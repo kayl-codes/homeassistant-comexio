@@ -5773,8 +5773,11 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_plan_hint.py).
 
         Runs after the Doorstations of this poll are read (_async_refresh_doorstations) and the IOs are indexed
-        (offline extensions), so a first poll already sees both.
+        (offline extensions), so a first poll already sees both. Not before a Doorstation read answered in this
+        run: after a reload the tracker starts empty, and a failed first read would clear a Repair that still holds.
         """
+        if not self.doorstations.answered:
+            return
         conf = {**self.config_entry.data, **self.config_entry.options}
         self.doorstation_plan_hint.update(
             doorstations=self.doorstations.known,

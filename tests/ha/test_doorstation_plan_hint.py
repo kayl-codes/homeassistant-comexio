@@ -92,3 +92,19 @@ async def test_switching_the_io_import_off_removes_the_repair(hass: HomeAssistan
     await hass.async_block_till_done()
 
     assert _issue(hass) is None
+
+
+@pytest.mark.usefixtures("mock_comexio_api")
+async def test_a_selection_only_in_the_entry_data_does_not_count(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    # The wiring (managed_io_groups) reads the options alone, so the hint must not take the data's copy for a selection.
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        minor_version=mock_config_entry.minor_version,
+        data=mock_config_entry.data | {CONF_FUNCTION_PLAN_IO_EXTENSIONS: [EXTENSION]},
+        options={CONF_INCLUDE_OFFLINE_EXTENSIONS: True},
+    )
+    await _setup(hass, entry)
+
+    assert _issue(hass) is not None

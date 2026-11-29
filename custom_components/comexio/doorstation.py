@@ -22,6 +22,12 @@ class DoorstationTracker:
     def __init__(self) -> None:
         self._known: dict[int, Doorstation] = {}
         self._empty_polls = 0
+        self._answered = False
+
+    @property
+    def answered(self) -> bool:
+        """True once a read has answered in this run: before that, no known Doorstation proves nothing."""
+        return self._answered
 
     @property
     def known(self) -> Mapping[int, Doorstation]:
@@ -39,6 +45,7 @@ class DoorstationTracker:
         cameras (the camera itself then reports that no image comes). A non-empty result is taken as it is: a
         Doorstation missing from it is gone at once.
         """
+        self._answered = True
         if found:
             self._empty_polls = 0
             changed = self._known != found

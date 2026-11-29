@@ -1,6 +1,7 @@
 """Doorstation plan hint: which Doorstations have a bell while their extension is outside the IO function plan."""
 
 import logging
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -8,6 +9,8 @@ from aiocomexio.doorstation import Doorstation
 import pytest
 
 from custom_components.comexio import doorstation_plan_hint as hint_module
+from custom_components.comexio.coordinator import ComexioCoordinator
+from custom_components.comexio.doorstation import DoorstationTracker
 from custom_components.comexio.doorstation_plan_hint import DoorstationPlanHint, doorstations_without_plan
 
 NAME = "DOOR"
@@ -119,7 +122,7 @@ def test_the_repair_is_written_on_every_poll_but_the_warning_only_when_the_names
         _update(hint)
         _update(hint, names=(NAME, OTHER_NAME))
 
-    # Written again each poll: a repair removed behind our back comes back while the cause stays.
+    # Written again each poll: a repair removed behind our back (not one the user ignored) comes back.
     assert raised.call_count == 3
     assert raised.call_args.kwargs["translation_placeholders"] == {"server_id": SERVER, "extensions": "BELL, DOOR"}
     assert [r.levelno for r in caplog.records].count(logging.WARNING) == 2
@@ -142,16 +145,79 @@ def test_the_repair_is_cleared_when_no_doorstation_is_left_or_the_io_import_is_o
 def test_a_failing_check_never_reaches_the_poll_and_logs_each_error_class_once(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    raised_errors: list[Exception] = [
+        ValueError("io-1 is broken"),
+        ValueError("io-2 is broken"),
+        TypeError("x"),
+        ValueError("io-3 is broken"),
+    ]
+
     def broken(*_: Any) -> list[str]:
-        raise ValueError("io-123 is broken")
+        raise raised_errors.pop(0)
 
     monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
     hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
 
     with caplog.at_level(logging.DEBUG):
         _update(hint)
-        _update(hint)
+        _update(hint)  # the same class with another message: debug only
+        errors_after_same_class = len([r for r in caplog.records if r.levelno == logging.ERROR])
+        _update(hint)  # another class: logged again
+        _update(hint)  # the first class again, no check worked in between: not again
 
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
+    assert errors_after_same_class == 1
+    assert len(errors) == 2
+    assert all(r.exc_info is not None for r in errors)
+
+
+def test_a_failing_check_names_the_repair_it_leaves_standing(
+    raised: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    _update(hint)
+
+    def broken(*_: Any) -> list[str]:
+        raise ValueError("broken")
+
+    monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+    with caplog.at_level(logging.ERROR):
+        _update(hint)
+
+    assert f"Repair left as of the last check: {NAME}" in caplog.text
+
+
+def test_a_doorstation_that_comes_back_after_the_repair_was_cleared_warns_again(
+    raised: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+
+    with caplog.at_level(logging.WARNING):
+        _update(hint)
+        _update(hint, import_ios=False)
+        _update(hint)
+
+    assert raised.call_count == 2
+    assert [r.levelno for r in caplog.records].count(logging.WARNING) == 2
+
+
+def _coordinator(tracker: DoorstationTracker) -> SimpleNamespace:
+    return SimpleNamespace(
+        doorstations=tracker,
+        doorstation_plan_hint=MagicMock(),
+        config_entry=SimpleNamespace(data={}, options={}),
+        offline_extensions=set(),
+    )
+
+
+def test_the_coordinator_leaves_the_hint_alone_until_a_doorstation_read_answered() -> None:
+    # After a reload the tracker is empty: a failed first read must not clear a Repair that still holds.
+    tracker = DoorstationTracker()
+    coordinator = _coordinator(tracker)
+
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [])
+    coordinator.doorstation_plan_hint.update.assert_not_called()
+
+    tracker.update({})
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [])
+    coordinator.doorstation_plan_hint.update.assert_called_once()
