@@ -60,12 +60,14 @@ def _flow(
     return flow, hass
 
 
-def _submit(flow: ComexioRepairFlow, action: str, button: str | None = SYNC_BUTTON) -> dict[str, Any]:
+def _submit(
+    flow: ComexioRepairFlow, action: str, button: str | None = SYNC_BUTTON, sleep: AsyncMock | None = None
+) -> dict[str, Any]:
     registry = SimpleNamespace(async_get_entity_id=MagicMock(return_value=button))
     with (
         patch.object(repairs_module.er, "async_get", return_value=registry),
         patch.object(repairs_module.ir, "async_delete_issue") as delete_issue,
-        patch.object(repairs_module.asyncio, "sleep", AsyncMock()),
+        patch.object(repairs_module.asyncio, "sleep", AsyncMock() if sleep is None else sleep),
     ):
         result = asyncio.run(flow.async_step_select_action({"action": action}))
     result["deleted_issue"] = delete_issue.called
@@ -193,11 +195,15 @@ def test_a_sync_action_on_a_loaded_entry_presses_the_button_then_refreshes_its_c
     order = Mock()
     order.attach_mock(hass.services.async_call, "press")
     order.attach_mock(coordinator.async_refresh, "refresh")
+    sleep = AsyncMock()
+    order.attach_mock(sleep, "sleep")
 
-    result = _submit(flow, "full_sync")
+    result = _submit(flow, "full_sync", sleep=sleep)
 
     assert (result["type"], result["title"]) == ("create_entry", title)
-    assert [name for name, *_ in order.mock_calls] == ["press", "refresh"]
+    # The pause gives the non-blocking press time to take the sync lock, so the refresh skips the audit (in_sync).
+    assert [name for name, *_ in order.mock_calls] == ["press", "sleep", "refresh"]
+    sleep.assert_awaited_once_with(0.5)
     # Awaited, not only called: an un-awaited coroutine would be recorded in the order all the same.
     hass.services.async_call.assert_awaited_once_with(
         DOMAIN, "press_action", {"entity_id": SYNC_BUTTON, "action": "full_sync"}, blocking=False
