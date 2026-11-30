@@ -61,10 +61,21 @@ def test_a_doorstation_without_bell_buttons_is_not_reported() -> None:
     assert result == []
 
 
-def test_a_doorstation_whose_extension_has_no_name_is_skipped() -> None:
-    result = doorstations_without_plan(_doorstations(None), [_io(str(EXT_ID), "")], [], [])
+@pytest.mark.parametrize(
+    ("page_name", "io_name"), [(None, ""), ("", ""), ("  ", ""), (NAME, "  ")], ids=["none", "empty", "blank", "io"]
+)
+def test_a_doorstation_whose_extension_has_no_name_is_skipped(page_name: str | None, io_name: str) -> None:
+    # A blank name would list an empty bullet in the Repair, naming nothing the user could select. A blank IO name
+    # wins over the page's name (it is not empty), so it is the name checked.
+    result = doorstations_without_plan(_doorstations(page_name), [_io(str(EXT_ID), io_name)], [], [])
 
     assert result == []
+
+
+def test_a_blank_page_name_does_not_hide_the_name_of_the_ios() -> None:
+    result = doorstations_without_plan(_doorstations("  "), [_io(str(EXT_ID), NAME)], [], [])
+
+    assert result == [NAME]
 
 
 def test_the_extension_name_of_the_ios_is_used_before_the_name_of_the_page() -> None:
@@ -361,10 +372,16 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
     # Only the coordinator module's name: asyncio keeps the real clock.
     monkeypatch.setattr(coordinator_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
+    async def other_poll_reads_its_page() -> None:
+        coordinator_module._note_poll_scraped(coordinator, not scraped)
+
     async def fetch() -> dict[str, Any]:
         coordinator.config_entry.options = saved_meanwhile
         clock[0] += 5.0
-        coordinator._last_poll_scraped = scraped
+        coordinator_module._note_poll_scraped(coordinator, scraped)
+        # The audit's awaits after the read: a poll in another task reads its own page meanwhile.
+        await asyncio.create_task(other_poll_reads_its_page())
+        assert coordinator._last_poll_scraped is not scraped
         return {"io": []}
 
     async def overlapping_poll_fetches() -> None:

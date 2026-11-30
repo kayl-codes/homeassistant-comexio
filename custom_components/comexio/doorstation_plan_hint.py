@@ -1,6 +1,6 @@
 """Repair: a Doorstation whose extension is not in the IO function plan, so its bell never pushes.
 
-Comexio pushes a value only for an IO wired into a managed IO cluster plan, and the extensions that get one are
+Comexio pushes a value only for an IO wired into a managed IO function plan, and the extensions that get one are
 the selection of the option ``logikplan_io_extensions``. A Doorstation extension left out of that selection keeps
 its doorbell event silent, and nothing else tells the user. The Repair names those extensions. It goes once they
 are selected, the IO import is switched off, or the Doorstation no longer has a bell or is offline.
@@ -50,7 +50,8 @@ def doorstations_without_plan(
         if not doorbell_ios(ios, [doorstation.ext_id]):
             continue
         name = doorstation_ext_name(doorstation, ios)
-        if name is not None and name not in selected and name not in offline:
+        # A blank name (an empty data-extname of the page) names nothing the user could select.
+        if name and name.strip() and name not in selected and name not in offline:
             missing.add(name)
     return sorted(missing)
 

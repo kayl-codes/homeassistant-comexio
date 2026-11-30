@@ -13,6 +13,7 @@ from collections.abc import (
     Set as AbstractSet,
 )
 import contextlib
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -329,6 +330,18 @@ from .webhook_security import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Whether the poll running in this task read the config page (None: no fetch of its own yet, read as not scraped).
+# _last_poll_scraped is shared: a poll that overlaps this one (a direct async_refresh() beside the scheduled one)
+# runs in a task of its own and rewrites it during this poll's awaits, but not this task's value.
+_POLL_SCRAPED: ContextVar[bool | None] = ContextVar("comexio_poll_scraped", default=None)
+
+
+def _note_poll_scraped(coordinator: Any, scraped: bool) -> None:
+    """Record whether a poll read the config page: shared for every reader, task-local for the poll itself."""
+    coordinator._last_poll_scraped = scraped
+    _POLL_SCRAPED.set(scraped)
+
 
 _IMPORT_IOS_KEY = "import_ios"
 _IMPORT_QUICKBUS_KEY = "import_quickbus"
@@ -1745,13 +1758,13 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Taken before the fetch: the poll builds its IO list from these options (or newer ones, which then differ).
         options_at_poll = self.config_entry.options
         poll_start = time.monotonic()
+        _POLL_SCRAPED.set(None)
         try:
             data = await self._async_fetch_and_audit()
             fetched = True
-            # Read before the awaits below, which an overlapping poll's fetch could use to change it. Its own fetch
-            # may already have: then the hint follows that poll's read until the newer poll's own hint, which runs
-            # after it (or skips this one by its start), sets the Repair right.
-            scraped = self._last_poll_scraped
+            # This poll's own read (_note_poll_scraped), not the shared flag an overlapping poll may have rewritten
+            # during the fetch's awaits or may rewrite during the ones below.
+            scraped = bool(_POLL_SCRAPED.get())
             # Free storage and time server ride the config poll. Still inside the full-poll block, so a
             # run-state tick waits for it (the IO-Server answers the requests in order). Not during a sync:
             # then the poll skipped the audit and fetched nothing. A sync started while this request is in
@@ -1780,6 +1793,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.system_info.apply_storage(None),
                     SystemInfoReading(None, None, CONFIG_POLL_FAILED_CAUSE),
                 )
+        # The shared flag on purpose, not this poll's `scraped`: the save and the steps below use _scraped_config,
+        # which is shared too, so both name the latest scrape. An overlapping poll may skip them here; the next
+        # poll catches up.
         if self._last_poll_scraped:
             self._note_comexio_reachable()
             # A request of this poll (or one alongside it) that met another certificate keeps its repair,
@@ -1848,7 +1864,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_fetch_and_audit(self) -> dict[str, Any]:
         """Fetch and audit part of _async_run_update, run while _full_poll_running is set."""
-        self._last_poll_scraped = False
+        _note_poll_scraped(self, False)
         self._polled_plan_ids = None
         if self.in_sync:
             _LOGGER.debug("[%s] Periodic audit skipped: Manual sync or repair is currently in progress", self.server_id)
@@ -1959,7 +1975,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         # The poll may have read the config page before it met the certificate: what it read is not the data it
         # keeps, so it must not pass as a scraped poll (uninstall/ignore-list cleanups, plan bookkeeping).
-        self._last_poll_scraped = False
+        _note_poll_scraped(self, False)
         self._polled_plan_ids = None
         if self.data is None:
             if isinstance(err, _PollMetAnotherCertificate):
@@ -2002,7 +2018,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # meanwhile, of the last applied page, as such a fetch applies nothing (see get_raw_config).
         io_type_tables = IoTypeTableSnapshot.of(self.api)
         self._fail_poll_on_certificate_mismatch(mismatches_before)
-        self._last_poll_scraped = bool(raw_config.get("FubModules"))
+        _note_poll_scraped(self, bool(raw_config.get("FubModules")))
         self._own_web_device_count = count_own_web_devices(raw_config, conf.get(CONF_WEBIO_NAME, DEFAULT_WEBIO_NAME))
         if self.api.config_relogin_unreachable:
             # The re-login after a lapsed session (e.g. a reboot) got no reply.
