@@ -22,6 +22,17 @@ class DoorstationTracker:
     def __init__(self) -> None:
         self._known: dict[int, Doorstation] = {}
         self._empty_polls = 0
+        self._answered = False
+
+    @property
+    def answered(self) -> bool:
+        """True once the reads of this run can be trusted to say which Doorstations there are.
+
+        A read that found one, or DOORSTATION_EMPTY_POLLS_BEFORE_DROP empty ones without a find between them (the
+        same proof that drops known Doorstations): a single empty read may be a page that changed, and a failed read
+        is no answer at all, so it neither counts nor interrupts the series (see update).
+        """
+        return self._answered
 
     @property
     def known(self) -> Mapping[int, Doorstation]:
@@ -40,11 +51,14 @@ class DoorstationTracker:
         Doorstation missing from it is gone at once.
         """
         if found:
+            self._answered = True
             self._empty_polls = 0
             changed = self._known != found
             self._known = dict(found)
             return changed
         self._empty_polls += 1
+        if self._empty_polls >= DOORSTATION_EMPTY_POLLS_BEFORE_DROP:
+            self._answered = True
         if self._known and self._empty_polls >= DOORSTATION_EMPTY_POLLS_BEFORE_DROP:
             _LOGGER.info("No Doorstation on the IO home page for %d polls, dropping the known ones", self._empty_polls)
             self._known = {}
