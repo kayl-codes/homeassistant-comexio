@@ -288,11 +288,11 @@ def test_the_coordinator_leaves_the_hint_alone_until_a_doorstation_read_answered
     coordinator = _coordinator(tracker)
     options = coordinator.config_entry.options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0, scraped=True)
     coordinator.doorstation_plan_hint.update.assert_not_called()
 
     tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0, scraped=True)
     coordinator.doorstation_plan_hint.update.assert_called_once()
 
 
@@ -304,15 +304,31 @@ def test_an_older_poll_that_ends_after_a_newer_one_leaves_the_hint_alone() -> No
     options = coordinator.config_entry.options
     newer_ios = [_io(str(EXT_ID), NAME)]
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, newer_ios, options, 20.0)
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 10.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, newer_ios, options, 20.0, scraped=True)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 10.0, scraped=True)
 
     coordinator.doorstation_plan_hint.update.assert_called_once()
     assert coordinator.doorstation_plan_hint.update.call_args.kwargs["ios"] is newer_ios
 
     # A poll that started later still goes through.
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 30.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 30.0, scraped=True)
     assert coordinator.doorstation_plan_hint.update.call_count == 2
+
+
+def test_a_poll_that_read_no_config_page_leaves_the_hint_alone() -> None:
+    # A non-200 on the config page leaves an empty IO list: no Doorstation would have a bell and the Repair would go,
+    # to come back with its warning at the next poll.
+    tracker = DoorstationTracker()
+    tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
+    coordinator = _coordinator(tracker)
+    options = coordinator.config_entry.options
+
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 20.0, scraped=False)
+
+    coordinator.doorstation_plan_hint.update.assert_not_called()
+    # It sets no start either: a poll that started earlier and did read the page still updates the hint.
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 10.0, scraped=True)
+    coordinator.doorstation_plan_hint.update.assert_called_once()
 
 
 def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_the_poll() -> None:
@@ -323,16 +339,19 @@ def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_t
     options_at_poll = {"import_ios": False}
     coordinator.config_entry.options = {"import_ios": True}
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options_at_poll, 20.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options_at_poll, 20.0, scraped=True)
 
     coordinator.doorstation_plan_hint.update.assert_not_called()
     # A skipped poll leaves the start alone: an earlier poll with the current options still updates the hint.
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], coordinator.config_entry.options, 10.0)
+    ComexioCoordinator._update_doorstation_plan_hint(
+        coordinator, [], coordinator.config_entry.options, 10.0, scraped=True
+    )
     coordinator.doorstation_plan_hint.update.assert_called_once()
 
 
+@pytest.mark.parametrize("scraped", [True, False])
 def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, scraped: bool
 ) -> None:
     # Taken before the fetch: options saved while it runs must reach the hint as a change, not as the poll's own,
     # and a start stamped after the fetch would let an older poll that ends later win over a newer one.
@@ -345,12 +364,17 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
     async def fetch() -> dict[str, Any]:
         coordinator.config_entry.options = saved_meanwhile
         clock[0] += 5.0
+        coordinator._last_poll_scraped = scraped
         return {"io": []}
+
+    async def overlapping_poll_fetches() -> None:
+        # Another poll's fetch changes the flag during this poll's awaits; the hint keeps this poll's.
+        coordinator._last_poll_scraped = not scraped
 
     coordinator = SimpleNamespace(
         server_id=SERVER,
         config_entry=SimpleNamespace(data={}, options=original),
-        api=SimpleNamespace(certificate_mismatch_count=0, session_is_gone=False),
+        api=SimpleNamespace(certificate_mismatch_count=0, certificate_mismatch=None, session_is_gone=False),
         onewire_status=None,
         in_sync=False,
         _full_poll_running=False,
@@ -360,8 +384,13 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
         _async_fetch_and_audit=fetch,
         _async_refresh_system_info_storage=AsyncMock(),
         _async_refresh_onewire_status=AsyncMock(),
-        _async_refresh_doorstations=AsyncMock(),
+        _async_refresh_doorstations=overlapping_poll_fetches,
         _update_doorstation_plan_hint=MagicMock(),
+        # The rest of a poll that reads the flag (as the overlapping poll left it) after the hint.
+        _note_comexio_reachable=MagicMock(),
+        _clear_certificate_changed=MagicMock(),
+        _async_settle_legacy_webhook_id=AsyncMock(),
+        _async_save_config_or_keep_onewire_status=AsyncMock(),
         _track_plan_list_read=MagicMock(),
         _schedule_full_setup=MagicMock(),
         _merge_onewire_values=MagicMock(),
@@ -369,9 +398,10 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
 
     asyncio.run(ComexioCoordinator._async_run_update(coordinator))
 
-    args = coordinator._update_doorstation_plan_hint.call_args.args
-    assert args[1] is original
-    assert args[2] == 100.0
+    hint_call = coordinator._update_doorstation_plan_hint.call_args
+    assert hint_call.args[1] is original
+    assert hint_call.args[2] == 100.0
+    assert hint_call.kwargs == {"scraped": scraped}
 
 
 def test_the_coordinator_reads_the_selection_and_the_import_from_the_options_of_the_poll() -> None:
@@ -381,7 +411,7 @@ def test_the_coordinator_reads_the_selection_and_the_import_from_the_options_of_
     options = {"import_ios": False, "logikplan_io_extensions": [NAME]}
     coordinator.config_entry.options = options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0, scraped=True)
 
     kwargs = coordinator.doorstation_plan_hint.update.call_args.kwargs
     assert (kwargs["selected_extensions"], kwargs["import_ios"]) == ([NAME], False)

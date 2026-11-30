@@ -1748,6 +1748,10 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             data = await self._async_fetch_and_audit()
             fetched = True
+            # Read before the awaits below, which an overlapping poll's fetch could use to change it. Its own fetch
+            # may already have: then the hint follows that poll's read until the newer poll's own hint, which runs
+            # after it (or skips this one by its start), sets the Repair right.
+            scraped = self._last_poll_scraped
             # Free storage and time server ride the config poll. Still inside the full-poll block, so a
             # run-state tick waits for it (the IO-Server answers the requests in order). Not during a sync:
             # then the poll skipped the audit and fetched nothing. A sync started while this request is in
@@ -1757,7 +1761,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_refresh_system_info_storage()
                 await self._async_refresh_onewire_status(data.get(ONEWIRE_DATA_KEY, []))
                 await self._async_refresh_doorstations()
-                self._update_doorstation_plan_hint(data.get("io", []), options_at_poll, poll_start)
+                self._update_doorstation_plan_hint(data.get("io", []), options_at_poll, poll_start, scraped=scraped)
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -5775,14 +5779,16 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.warning("[%s] Doorstations not fetched, keeping the known cameras: %s", self.server_id, error)
 
     def _update_doorstation_plan_hint(
-        self, ios: list[dict[str, Any]], options_at_poll: Mapping[str, Any], poll_start: float
+        self, ios: list[dict[str, Any]], options_at_poll: Mapping[str, Any], poll_start: float, *, scraped: bool
     ) -> None:
         """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_plan_hint.py).
 
         Runs after the Doorstations of this poll are read (_async_refresh_doorstations) and the IOs are indexed
         (offline extensions), so a first poll already sees both. Not before the Doorstation reads of this run can
         be trusted (DoorstationTracker.answered): after a reload the tracker starts empty, and a failed or a single
-        empty first read would clear a Repair that still holds. Not when the options changed during the poll
+        empty first read would clear a Repair that still holds. Not from a poll that read no config page (`scraped`
+        False: an empty answer on a non-200 leaves no IOs, which would clear the Repair until the next poll raised it
+        again). Not when the options changed during the poll
         (identity, like the ignore-list audit): its IO list then belongs to the old ones, an IO import switched on
         meanwhile would clear the Repair. The next poll checks afresh (or the reload an options-flow save starts);
         an option the poll writes itself (ignore-list cleanup) skips the hint of that one poll only. Not from a poll
@@ -5791,6 +5797,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         still updates the shared tracker, so a Doorstation only that read found reaches the Repair with the next poll.
         """
         if not self.doorstations.answered:
+            return
+        if not scraped:
+            _LOGGER.debug("[%s] Doorstation plan hint skipped: the poll read no config page", self.server_id)
             return
         if self.config_entry.options is not options_at_poll:
             _LOGGER.debug("[%s] Doorstation plan hint skipped: the options changed during the poll", self.server_id)
