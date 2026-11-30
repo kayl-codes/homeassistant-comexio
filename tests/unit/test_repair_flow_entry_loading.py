@@ -11,7 +11,7 @@ import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 from homeassistant.config_entries import ConfigEntryState
 import pytest
@@ -69,6 +69,7 @@ def _submit(flow: ComexioRepairFlow, action: str, button: str | None = SYNC_BUTT
     ):
         result = asyncio.run(flow.async_step_select_action({"action": action}))
     result["deleted_issue"] = delete_issue.called
+    result["button_lookups"] = registry.async_get_entity_id.call_args_list
     return result
 
 
@@ -202,6 +203,8 @@ def test_a_sync_action_on_a_loaded_entry_presses_the_button_then_refreshes_its_c
         DOMAIN, "press_action", {"entity_id": SYNC_BUTTON, "action": "full_sync"}, blocking=False
     )
     coordinator.async_refresh.assert_awaited_once_with()
+    # The fake registry answers any lookup: pin that the flow asks for this entry's sync button.
+    assert result["button_lookups"] == [call("button", DOMAIN, "comexio_cx1_webio_sync_start_btn")]
 
 
 @pytest.mark.parametrize("replacement", [None, "new coordinator", "unloading"])
