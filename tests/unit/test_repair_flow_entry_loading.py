@@ -11,7 +11,7 @@ import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 import pytest
@@ -197,9 +197,11 @@ def test_a_sync_action_on_a_loaded_entry_presses_the_button_then_refreshes_its_c
 
     assert (result["type"], result["title"]) == ("create_entry", title)
     assert [name for name, *_ in order.mock_calls] == ["press", "refresh"]
-    assert order.mock_calls[0] == call.press(
+    # Awaited, not only called: an un-awaited coroutine would be recorded in the order all the same.
+    hass.services.async_call.assert_awaited_once_with(
         DOMAIN, "press_action", {"entity_id": SYNC_BUTTON, "action": "full_sync"}, blocking=False
     )
+    coordinator.async_refresh.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize("replacement", [None, "new coordinator", "unloading"])
@@ -222,6 +224,7 @@ def test_a_coordinator_an_unload_or_reload_took_during_the_press_is_not_refreshe
     result = _submit(flow, "full_sync")
 
     assert result["type"] == "create_entry"
+    hass.services.async_call.assert_awaited_once()
     coordinator.async_refresh.assert_not_awaited()
 
 

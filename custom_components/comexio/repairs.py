@@ -623,9 +623,10 @@ class ComexioRepairFlow(RepairsFlow):
         """The abort for a press the sync button would not run now, else None.
 
         The press runs non-blocking, so a press the button turns away would be reported as started and the repair
-        removed with it; the reasons are checked here instead. Accepted limit: a sync, restore or plan edit that
-        starts between this check and the button's own one still gets the press turned away by the button (its
-        warning), while the repair reports it as started; the next audit raises the repair again.
+        removed with it; the reasons are checked here instead. Accepted limit: a sync, function plan restore or
+        function plan edit that starts between this check and the button's own one still gets the press turned
+        away by the button (its warning), while the repair reports it as started; the next audit raises the repair
+        again.
         """
         server_id = entry.data.get(CONF_SERVER_ID)
         # The audit raises this repair during the entry's first refresh, before setup stores the coordinator and
@@ -653,7 +654,7 @@ class ComexioRepairFlow(RepairsFlow):
             or coordinator.unloading
         ):
             _LOGGER.info(
-                "[%s] Repair action %s refused: a sync, range check, restore, plan edit or unload is running",
+                "[%s] Repair action %s refused: a sync, range check, function plan restore or edit or unload runs",
                 server_id,
                 action,
             )
