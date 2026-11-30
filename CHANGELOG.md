@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); version
 
 ## [Unreleased]
 
+### ✨ New Features
+- **Repair for a Doorstation outside the function plan (#358):** a Doorstation whose bell buttons sit on an extension that is not ticked under **Extensions managed as IO cluster plans** gets no bell push, so its doorbell event stays silent. The repair **Doorstation without function plan assignment** (warning, not fixable) names those extensions. It clears itself once they are ticked, the IO import is switched off, or none is left; offline extensions are not named. Not yet verified against a real Doorstation: that the bell rings after ticking the extension and running the sync.
+
+### 🐛 Bug Fixes & Refactoring
+- **Web-IO repair presses the sync button only when the entry can take it (#359):** the sync repair raised while an entry was still loading could be clicked before the entry was set up; the click then failed with a `KeyError` and was reported as "sync failed". The repair now refuses with a message and presses nothing while the entry is not loaded, while a sync, a restore or a function plan edit blocks the sync button, or while that button is missing or disabled. Its dialog says "started", since the sync runs in the background; a failing refresh after the press is logged and no longer reported as a failed sync.
+- **French and Spanish translations use "function plan" (#360):** the repair, option and notification texts of `fr` and `es` said "plan de fonctions" / "plan de funciones"; they now use "function plan" as the project's terminology requires (SH-433). Only the term changes; the function-block wording stays as it was.
+
 ---
 
 ## [0.50.0-rc2] — 2026-11-27
