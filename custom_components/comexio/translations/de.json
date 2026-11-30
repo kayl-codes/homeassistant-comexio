@@ -405,9 +405,12 @@
         },
         "abort": {
           "already_in_sync": "Synchronisierung läuft bereits. Bitte warte, bis die aktuelle Aktion abgeschlossen ist.",
+          "entry_loading": "Die Comexio-Integration ist gerade nicht geladen: Sie lädt noch, wird neu geladen oder ihre Einrichtung ist fehlgeschlagen. Erneut versuchen, sobald die Integration als geladen angezeigt wird.",
           "entry_not_found": "Der zugehörige Konfigurationseintrag konnte nicht gefunden werden — er wurde möglicherweise entfernt.",
           "missing_entry_id": "Für dieses Reparatur-Problem wurde keine Konfigurationseintrags-ID übergeben.",
           "missing_server_id": "Dem Konfigurationseintrag fehlt die Server-ID.",
+          "sync_blocked": "Gerade läuft ein Sync, eine Web-IO-Bereichsprüfung, eine Wiederherstellung oder Bearbeitung eines Logikplans, oder Comexio wird entladen. Erneut versuchen, sobald das abgeschlossen ist.",
+          "sync_button_unavailable": "Der Comexio-Sync-Button (WebIO Sync Start) fehlt oder ist deaktiviert, daher kann die Aktion nicht gestartet werden. Den Button in seinen Entitätseinstellungen aktivieren und erneut versuchen.",
           "sync_failed": "Die Synchronisierungsaktion konnte nicht gestartet werden. Prüfe die Home-Assistant-Protokolle für Details."
         }
       }
@@ -423,9 +426,12 @@
         },
         "abort": {
           "already_in_sync": "Synchronisierung läuft bereits. Bitte warte, bis die aktuelle Aktion abgeschlossen ist.",
+          "entry_loading": "Die Comexio-Integration ist gerade nicht geladen: Sie lädt noch, wird neu geladen oder ihre Einrichtung ist fehlgeschlagen. Erneut versuchen, sobald die Integration als geladen angezeigt wird.",
           "entry_not_found": "Der zugehörige Konfigurationseintrag konnte nicht gefunden werden — er wurde möglicherweise entfernt.",
           "missing_entry_id": "Für dieses Reparatur-Problem wurde keine Konfigurationseintrags-ID übergeben.",
           "missing_server_id": "Dem Konfigurationseintrag fehlt die Server-ID.",
+          "sync_blocked": "Gerade läuft ein Sync, eine Web-IO-Bereichsprüfung, eine Wiederherstellung oder Bearbeitung eines Logikplans, oder Comexio wird entladen. Erneut versuchen, sobald das abgeschlossen ist.",
+          "sync_button_unavailable": "Der Comexio-Sync-Button (WebIO Sync Start) fehlt oder ist deaktiviert, daher kann die Aktion nicht gestartet werden. Den Button in seinen Entitätseinstellungen aktivieren und erneut versuchen.",
           "sync_failed": "Die Synchronisierungsaktion konnte nicht gestartet werden. Prüfe die Home-Assistant-Protokolle für Details."
         }
       }
@@ -650,6 +656,10 @@
     "reference_catalog_unchecked": {
       "title": "Prüfung der Comexio-Funktionsbausteine nicht gelaufen ({server_id})",
       "description": "Die Integration konnte nicht prüfen, welche Funktionsbausteine Comexio {version} auf diesem Server bereitstellt ({reason}). Bis die Prüfung gelingt, sind Funktionen deaktiviert, die den/die Baustein(e) **{blocks}** in Logikpläne setzen (Trigger-Merker `[TRIG]`), damit keine fehlerhaften Elemente angelegt werden.\n\nDas ist kein Hinweis auf eine inkompatible Firmware. Die Prüfung läuft bei jeder Abfrage erneut, und diese Reparatur verschwindet, sobald sie gelingt. Bleibt sie bestehen, bitte das Home-Assistant-Protokoll prüfen und **[auf GitHub melden]({issue_url})**."
+    },
+    "doorstation_not_in_function_plan": {
+      "title": "Doorstation ohne Logikplan-Zuweisung",
+      "description": "Die Doorstation-Erweiterung(en) **{extensions}** auf {server_id} sind nicht für den IO-Logikplan ausgewählt. Comexio sendet deshalb keinen Klingel-Push, das Klingel-Event löst nie aus. Füge die Erweiterung in den Integrations-Optionen unter **Als IO-Cluster-Pläne verwaltete Erweiterungen** hinzu und starte danach den Sync."
     },
     "unsupported_io_types": {
       "title": "Comexio-IOs ohne Entität ({server_id})",

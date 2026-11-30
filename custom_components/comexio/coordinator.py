@@ -13,6 +13,7 @@ from collections.abc import (
     Set as AbstractSet,
 )
 import contextlib
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -91,6 +92,7 @@ from .const import (
     CONF_ENTITY_ID_MIGRATION_IGNORED,
     CONF_FUNCTION_PLAN_BACKUP_RETENTION_MONTHS,
     CONF_FUNCTION_PLAN_FUB_ID,
+    CONF_FUNCTION_PLAN_IO_EXTENSIONS,
     CONF_FUNCTION_PLAN_MAX_PAIRS_PER_PLAN,
     CONF_FUNCTION_PLAN_PLAN_MAP,
     CONF_FUNCTION_PLAN_PLAN_PREFIX,
@@ -283,6 +285,7 @@ from .const import (
     webio_quickbus_ios,
 )
 from .doorstation import DoorstationTracker
+from .doorstation_function_plan_hint import DoorstationFunctionPlanHint
 from .function_plan_backup import (
     FunctionPlanBackupManager,
     PlanBackupsNotMovedError,
@@ -327,6 +330,18 @@ from .webhook_security import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Whether the poll running in this task read the config page (None: no fetch of its own yet, read as not scraped).
+# _last_poll_scraped is shared: a poll that overlaps this one (a direct async_refresh() beside the scheduled one)
+# runs in a task of its own and rewrites it during this poll's awaits, but not this task's value.
+_POLL_SCRAPED: ContextVar[bool | None] = ContextVar("comexio_poll_scraped", default=None)
+
+
+def _note_poll_scraped(coordinator: Any, scraped: bool) -> None:
+    """Record whether a poll read the config page: shared for every reader, task-local for the poll itself."""
+    coordinator._last_poll_scraped = scraped
+    _POLL_SCRAPED.set(scraped)
+
 
 _IMPORT_IOS_KEY = "import_ios"
 _IMPORT_QUICKBUS_KEY = "import_quickbus"
@@ -1301,6 +1316,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass, api, self.server_id, entry.entry_id, listed_plans=self.live_plan_list
         )
         self.unsupported_ios = UnsupportedIoMonitor(hass, api, self.server_id, entry.entry_id)
+        self.doorstation_function_plan_hint = DoorstationFunctionPlanHint(hass, self.server_id, entry.entry_id)
+        # Start (monotonic) of the poll whose result the hint holds: an older poll that ends later must not undo it.
+        self._doorstation_function_plan_hint_poll_start = float("-inf")
         self.function_plan_backup = FunctionPlanBackupManager(hass, self.server_id, self.function_plan_catalog)
         # Webhook target address of this HA instance; caches the slow homeassistant.<domain> search
         # so the audit on every poll and the sync button don't repeat it.
@@ -1737,9 +1755,16 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         mismatches_before = self.api.certificate_mismatch_count
         onewire_status_before = self.onewire_status
         fetched = False
+        # Taken before the fetch: the poll builds its IO list from these options (or newer ones, which then differ).
+        options_at_poll = self.config_entry.options
+        poll_start = time.monotonic()
+        _POLL_SCRAPED.set(None)
         try:
             data = await self._async_fetch_and_audit()
             fetched = True
+            # This poll's own read (_note_poll_scraped), not the shared flag an overlapping poll may have rewritten
+            # during the fetch's awaits or may rewrite during the ones below.
+            scraped = bool(_POLL_SCRAPED.get())
             # Free storage and time server ride the config poll. Still inside the full-poll block, so a
             # run-state tick waits for it (the IO-Server answers the requests in order). Not during a sync:
             # then the poll skipped the audit and fetched nothing. A sync started while this request is in
@@ -1749,6 +1774,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_refresh_system_info_storage()
                 await self._async_refresh_onewire_status(data.get(ONEWIRE_DATA_KEY, []))
                 await self._async_refresh_doorstations()
+                self._update_doorstation_function_plan_hint(
+                    data.get("io", []), options_at_poll, poll_start, scraped=scraped
+                )
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -1767,6 +1795,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.system_info.apply_storage(None),
                     SystemInfoReading(None, None, CONFIG_POLL_FAILED_CAUSE),
                 )
+        # The shared flag on purpose, not this poll's `scraped`: the save and the steps below use _scraped_config,
+        # which is shared too, so both name the latest scrape. An overlapping poll may skip them here; the next
+        # poll catches up.
         if self._last_poll_scraped:
             self._note_comexio_reachable()
             # A request of this poll (or one alongside it) that met another certificate keeps its repair,
@@ -1835,7 +1866,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_fetch_and_audit(self) -> dict[str, Any]:
         """Fetch and audit part of _async_run_update, run while _full_poll_running is set."""
-        self._last_poll_scraped = False
+        _note_poll_scraped(self, False)
         self._polled_plan_ids = None
         if self.in_sync:
             _LOGGER.debug("[%s] Periodic audit skipped: Manual sync or repair is currently in progress", self.server_id)
@@ -1946,7 +1977,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         # The poll may have read the config page before it met the certificate: what it read is not the data it
         # keeps, so it must not pass as a scraped poll (uninstall/ignore-list cleanups, plan bookkeeping).
-        self._last_poll_scraped = False
+        _note_poll_scraped(self, False)
         self._polled_plan_ids = None
         if self.data is None:
             if isinstance(err, _PollMetAnotherCertificate):
@@ -1989,7 +2020,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # meanwhile, of the last applied page, as such a fetch applies nothing (see get_raw_config).
         io_type_tables = IoTypeTableSnapshot.of(self.api)
         self._fail_poll_on_certificate_mismatch(mismatches_before)
-        self._last_poll_scraped = bool(raw_config.get("FubModules"))
+        _note_poll_scraped(self, bool(raw_config.get("FubModules")))
         self._own_web_device_count = count_own_web_devices(raw_config, conf.get(CONF_WEBIO_NAME, DEFAULT_WEBIO_NAME))
         if self.api.config_relogin_unreachable:
             # The re-login after a lapsed session (e.g. a reboot) got no reply.
@@ -5764,6 +5795,46 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if error != SYSTEM_INFO_CERTIFICATE_CHANGED and not self._doorstations_warned:
             self._doorstations_warned = True
             _LOGGER.warning("[%s] Doorstations not fetched, keeping the known cameras: %s", self.server_id, error)
+
+    def _update_doorstation_function_plan_hint(
+        self, ios: list[dict[str, Any]], options_at_poll: Mapping[str, Any], poll_start: float, *, scraped: bool
+    ) -> None:
+        """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_function_plan_hint.py).
+
+        Runs after the Doorstations of this poll are read (_async_refresh_doorstations) and the IOs are indexed
+        (offline extensions), so a first poll already sees both. Not before the Doorstation reads of this run can
+        be trusted (DoorstationTracker.answered): after a reload the tracker starts empty, and a failed or a single
+        empty first read would clear a Repair that still holds. Not from a poll that read no config page (`scraped`
+        False: an empty answer on a non-200 leaves no IOs, which would clear the Repair until the next poll raised it
+        again). Not when the options changed during the poll
+        (identity, like the ignore-list audit): its IO list then belongs to the old ones, an IO import switched on
+        meanwhile would clear the Repair. The next poll checks afresh (or the reload an options-flow save starts);
+        an option the poll writes itself (ignore-list cleanup) skips the hint of that one poll only. Not from a poll
+        that started before the one whose result the hint holds (a direct async_refresh() can overlap the scheduled
+        poll): its IO list is older and would bring back a state a newer poll already replaced. Its Doorstation read
+        still updates the shared tracker, so a Doorstation only that read found reaches the Repair with the next poll.
+        """
+        if not self.doorstations.answered:
+            return
+        if not scraped:
+            _LOGGER.debug("[%s] Doorstation plan hint skipped: the poll read no config page", self.server_id)
+            return
+        if self.config_entry.options is not options_at_poll:
+            _LOGGER.debug("[%s] Doorstation plan hint skipped: the options changed during the poll", self.server_id)
+            return
+        if poll_start < self._doorstation_function_plan_hint_poll_start:
+            _LOGGER.debug("[%s] Doorstation plan hint skipped: a newer poll already checked it", self.server_id)
+            return
+        self._doorstation_function_plan_hint_poll_start = poll_start
+        conf = {**self.config_entry.data, **options_at_poll}
+        self.doorstation_function_plan_hint.update(
+            doorstations=self.doorstations.known,
+            ios=ios,
+            # From the options alone, like managed_io_groups: the same selection decides what gets wired.
+            selected_extensions=options_at_poll.get(CONF_FUNCTION_PLAN_IO_EXTENSIONS, []),
+            offline_extensions=self.offline_extensions or set(),
+            import_ios=conf.get(_IMPORT_IOS_KEY, True),
+        )
 
     def _log_unknown_webhook_io(self, warn_key: tuple[str, ...], msg: str, *args: Any) -> None:
         """Warn about the first push of an unknown IO, log every later push of it at DEBUG only.

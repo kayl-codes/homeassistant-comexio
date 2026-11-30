@@ -1148,3 +1148,20 @@ def test_a_restore_that_failed_after_its_first_repair_is_tried_again_without_dou
 
 async def _none_coroutine(*_: Any) -> None:
     return None
+
+
+def test_removing_the_entry_takes_the_doorstation_function_plan_repair_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = MagicMock()
+    monkeypatch.setattr(comexio_init, "ir", registry)
+    monkeypatch.setattr(comexio_init, "persistent_notification", MagicMock())
+    monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
+    monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", lambda *_: None)
+    monkeypatch.setattr(comexio_init, "async_remove_legacy_plan_preview", MagicMock(side_effect=_none_coroutine))
+    for store in ("saved_config_store", "webhook_security_store", "plan_preview_store"):
+        monkeypatch.setattr(comexio_init, store, lambda *_: MagicMock(async_remove=_none_coroutine))
+    entry = MagicMock(entry_id=_ENTRY_ID, data={CONF_SERVER_ID: SERVER})
+
+    _run(comexio_init.async_remove_entry(MagicMock(), entry))
+
+    # Linked to the entry only from Home Assistant 2026.11: an older one would keep it until its restart.
+    assert f"doorstation_not_in_function_plan_{SERVER}" in _deleted(registry)

@@ -29,6 +29,7 @@ from .const import (
     CONF_IGNORED_IO_TYPES,
     CONF_INCLUDE_OFFLINE_EXTENSIONS,
     DOMAIN,
+    IO_MOMENTARY_KEY,
     QUICKBUS_IO_DATA_KEY,
     offline_io_skipped,
     quickbus_device_id,
@@ -58,6 +59,7 @@ DIAGNOSTICS_IO_KEYS = (
     "max",
     "is_binary",
     "is_input",
+    IO_MOMENTARY_KEY,
     "offline",
     "inactive",
 )

@@ -405,9 +405,12 @@
         },
         "abort": {
           "already_in_sync": "A synchronization is already running for this Comexio instance. Please wait for it to finish before starting another one.",
+          "entry_loading": "Comexio is not loaded right now: it is still loading or reloading, or its setup failed. Try again once the integration shows as loaded.",
           "entry_not_found": "The associated config entry could not be found — it may have been removed.",
           "missing_entry_id": "No config entry ID was provided with this repair issue.",
           "missing_server_id": "The config entry is missing its server ID.",
+          "sync_blocked": "A sync, Web-IO range check, function plan restore or function plan edit is running, or Comexio is unloading. Try again once it has finished.",
+          "sync_button_unavailable": "The Comexio sync button (WebIO Sync Start) is missing or disabled, so the action cannot be started. Enable the button in its entity settings and try again.",
           "sync_failed": "The sync action failed to start. Check the Home Assistant logs for details."
         }
       }
@@ -423,9 +426,12 @@
         },
         "abort": {
           "already_in_sync": "A synchronization is already running for this Comexio instance. Please wait for it to finish before starting another one.",
+          "entry_loading": "Comexio is not loaded right now: it is still loading or reloading, or its setup failed. Try again once the integration shows as loaded.",
           "entry_not_found": "The associated config entry could not be found — it may have been removed.",
           "missing_entry_id": "No config entry ID was provided with this repair issue.",
           "missing_server_id": "The config entry is missing its server ID.",
+          "sync_blocked": "A sync, Web-IO range check, function plan restore or function plan edit is running, or Comexio is unloading. Try again once it has finished.",
+          "sync_button_unavailable": "The Comexio sync button (WebIO Sync Start) is missing or disabled, so the action cannot be started. Enable the button in its entity settings and try again.",
           "sync_failed": "The sync action failed to start. Check the Home Assistant logs for details."
         }
       }
@@ -650,6 +656,10 @@
     "reference_catalog_unchecked": {
       "title": "Comexio function block check did not run ({server_id})",
       "description": "The integration could not check which function blocks Comexio {version} on this server provides ({reason}). Until the check succeeds, features that place the block(s) **{blocks}** in function plans (trigger markers `[TRIG]`) are disabled so no broken elements are written.\n\nThis is not a sign of an incompatible firmware. The check runs again on every poll and this repair disappears once it succeeds. If it stays, check the Home Assistant log and **[report it on GitHub]({issue_url})**."
+    },
+    "doorstation_not_in_function_plan": {
+      "title": "Doorstation without function plan assignment",
+      "description": "The Doorstation extension(s) **{extensions}** on {server_id} are not selected for the IO function plan, so Comexio sends no bell push and the doorbell event never rings. Add the extension under **Extensions managed as IO cluster plans** in the integration options, then run the sync."
     },
     "unsupported_io_types": {
       "title": "Comexio IOs without an entity ({server_id})",

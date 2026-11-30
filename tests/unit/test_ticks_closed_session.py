@@ -489,6 +489,7 @@ def _fake_run_update_coordinator(api: ComexioAPI, fetch: AsyncMock) -> Any:
     return SimpleNamespace(
         api=api,
         server_id=SERVER_ID,
+        config_entry=SimpleNamespace(options={}),
         onewire_status=None,
         _full_poll_running=False,
         _scraped_config=None,
