@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from aiocomexio.doorstation import Doorstation
 import pytest
 
-from custom_components.comexio import doorstation_plan_hint as hint_module
+from custom_components.comexio import coordinator as coordinator_module, doorstation_plan_hint as hint_module
 from custom_components.comexio.coordinator import ComexioCoordinator
 from custom_components.comexio.doorstation import DoorstationTracker
 from custom_components.comexio.doorstation_plan_hint import DoorstationPlanHint, doorstations_without_plan
@@ -103,7 +103,8 @@ def raised(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 
 def _update(hint: DoorstationPlanHint, *, names: tuple[str, ...] = (NAME,), import_ios: bool = True) -> None:
-    ios = [io for name in names for io in [_io(str(EXT_ID + names.index(name)), name)]]
+    # Each Doorstation gets its own extension id, a repeated name included (as _doorstations numbers them).
+    ios = [_io(str(EXT_ID + index), name) for index, name in enumerate(names)]
     hint.update(
         doorstations=_doorstations(*names),
         ios=ios,
@@ -277,6 +278,7 @@ def _coordinator(tracker: DoorstationTracker) -> SimpleNamespace:
         doorstation_plan_hint=MagicMock(),
         config_entry=SimpleNamespace(data={}, options={}),
         offline_extensions=set(),
+        _doorstation_plan_hint_poll_start=float("-inf"),
     )
 
 
@@ -286,12 +288,31 @@ def test_the_coordinator_leaves_the_hint_alone_until_a_doorstation_read_answered
     coordinator = _coordinator(tracker)
     options = coordinator.config_entry.options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0)
     coordinator.doorstation_plan_hint.update.assert_not_called()
 
     tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0)
     coordinator.doorstation_plan_hint.update.assert_called_once()
+
+
+def test_an_older_poll_that_ends_after_a_newer_one_leaves_the_hint_alone() -> None:
+    # A direct async_refresh() can overlap the scheduled poll: the older IO list must not undo the newer result.
+    tracker = DoorstationTracker()
+    tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
+    coordinator = _coordinator(tracker)
+    options = coordinator.config_entry.options
+    newer_ios = [_io(str(EXT_ID), NAME)]
+
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, newer_ios, options, 20.0)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 10.0)
+
+    coordinator.doorstation_plan_hint.update.assert_called_once()
+    assert coordinator.doorstation_plan_hint.update.call_args.kwargs["ios"] is newer_ios
+
+    # A poll that started later still goes through.
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 30.0)
+    assert coordinator.doorstation_plan_hint.update.call_count == 2
 
 
 def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_the_poll() -> None:
@@ -302,18 +323,28 @@ def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_t
     options_at_poll = {"import_ios": False}
     coordinator.config_entry.options = {"import_ios": True}
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options_at_poll)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options_at_poll, 20.0)
 
     coordinator.doorstation_plan_hint.update.assert_not_called()
+    # A skipped poll leaves the start alone: an earlier poll with the current options still updates the hint.
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], coordinator.config_entry.options, 10.0)
+    coordinator.doorstation_plan_hint.update.assert_called_once()
 
 
-def test_a_poll_hands_the_hint_the_options_it_started_with() -> None:
-    # Taken before the fetch: options saved while it runs must reach the hint as a change, not as the poll's own.
+def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Taken before the fetch: options saved while it runs must reach the hint as a change, not as the poll's own,
+    # and a start stamped after the fetch would let an older poll that ends later win over a newer one.
     original = {"import_ios": False}
     saved_meanwhile = {"import_ios": True}
+    clock = [100.0]
+    # Only the coordinator module's name: asyncio keeps the real clock.
+    monkeypatch.setattr(coordinator_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     async def fetch() -> dict[str, Any]:
         coordinator.config_entry.options = saved_meanwhile
+        clock[0] += 5.0
         return {"io": []}
 
     coordinator = SimpleNamespace(
@@ -338,7 +369,9 @@ def test_a_poll_hands_the_hint_the_options_it_started_with() -> None:
 
     asyncio.run(ComexioCoordinator._async_run_update(coordinator))
 
-    assert coordinator._update_doorstation_plan_hint.call_args.args[1] is original
+    args = coordinator._update_doorstation_plan_hint.call_args.args
+    assert args[1] is original
+    assert args[2] == 100.0
 
 
 def test_the_coordinator_reads_the_selection_and_the_import_from_the_options_of_the_poll() -> None:
@@ -348,7 +381,7 @@ def test_the_coordinator_reads_the_selection_and_the_import_from_the_options_of_
     options = {"import_ios": False, "logikplan_io_extensions": [NAME]}
     coordinator.config_entry.options = options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options)
+    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0)
 
     kwargs = coordinator.doorstation_plan_hint.update.call_args.kwargs
     assert (kwargs["selected_extensions"], kwargs["import_ios"]) == ([NAME], False)

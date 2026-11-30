@@ -1304,6 +1304,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.unsupported_ios = UnsupportedIoMonitor(hass, api, self.server_id, entry.entry_id)
         self.doorstation_plan_hint = DoorstationPlanHint(hass, self.server_id, entry.entry_id)
+        # Start (monotonic) of the poll whose result the hint holds: an older poll that ends later must not undo it.
+        self._doorstation_plan_hint_poll_start = float("-inf")
         self.function_plan_backup = FunctionPlanBackupManager(hass, self.server_id, self.function_plan_catalog)
         # Webhook target address of this HA instance; caches the slow homeassistant.<domain> search
         # so the audit on every poll and the sync button don't repeat it.
@@ -1742,6 +1744,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         fetched = False
         # Taken before the fetch: the poll builds its IO list from these options (or newer ones, which then differ).
         options_at_poll = self.config_entry.options
+        poll_start = time.monotonic()
         try:
             data = await self._async_fetch_and_audit()
             fetched = True
@@ -1754,7 +1757,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_refresh_system_info_storage()
                 await self._async_refresh_onewire_status(data.get(ONEWIRE_DATA_KEY, []))
                 await self._async_refresh_doorstations()
-                self._update_doorstation_plan_hint(data.get("io", []), options_at_poll)
+                self._update_doorstation_plan_hint(data.get("io", []), options_at_poll, poll_start)
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -5771,7 +5774,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._doorstations_warned = True
             _LOGGER.warning("[%s] Doorstations not fetched, keeping the known cameras: %s", self.server_id, error)
 
-    def _update_doorstation_plan_hint(self, ios: list[dict[str, Any]], options_at_poll: Mapping[str, Any]) -> None:
+    def _update_doorstation_plan_hint(
+        self, ios: list[dict[str, Any]], options_at_poll: Mapping[str, Any], poll_start: float
+    ) -> None:
         """Raise or clear the Repair for Doorstations outside the IO function plan (doorstation_plan_hint.py).
 
         Runs after the Doorstations of this poll are read (_async_refresh_doorstations) and the IOs are indexed
@@ -5780,13 +5785,20 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         empty first read would clear a Repair that still holds. Not when the options changed during the poll
         (identity, like the ignore-list audit): its IO list then belongs to the old ones, an IO import switched on
         meanwhile would clear the Repair. The next poll checks afresh (or the reload an options-flow save starts);
-        an option the poll writes itself (ignore-list cleanup) skips the hint of that one poll only.
+        an option the poll writes itself (ignore-list cleanup) skips the hint of that one poll only. Not from a poll
+        that started before the one whose result the hint holds (a direct async_refresh() can overlap the scheduled
+        poll): its IO list is older and would bring back a state a newer poll already replaced. Its Doorstation read
+        still updates the shared tracker, so a Doorstation only that read found reaches the Repair with the next poll.
         """
         if not self.doorstations.answered:
             return
         if self.config_entry.options is not options_at_poll:
             _LOGGER.debug("[%s] Doorstation plan hint skipped: the options changed during the poll", self.server_id)
             return
+        if poll_start < self._doorstation_plan_hint_poll_start:
+            _LOGGER.debug("[%s] Doorstation plan hint skipped: a newer poll already checked it", self.server_id)
+            return
+        self._doorstation_plan_hint_poll_start = poll_start
         conf = {**self.config_entry.data, **options_at_poll}
         self.doorstation_plan_hint.update(
             doorstations=self.doorstations.known,
