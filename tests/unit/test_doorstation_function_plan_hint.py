@@ -9,10 +9,13 @@ from unittest.mock import AsyncMock, MagicMock
 from aiocomexio.doorstation import Doorstation
 import pytest
 
-from custom_components.comexio import coordinator as coordinator_module, doorstation_plan_hint as hint_module
+from custom_components.comexio import coordinator as coordinator_module, doorstation_function_plan_hint as hint_module
 from custom_components.comexio.coordinator import ComexioCoordinator
 from custom_components.comexio.doorstation import DoorstationTracker
-from custom_components.comexio.doorstation_plan_hint import DoorstationPlanHint, doorstations_without_plan
+from custom_components.comexio.doorstation_function_plan_hint import (
+    DoorstationFunctionPlanHint,
+    doorstations_without_function_plan,
+)
 
 NAME = "DOOR"
 OTHER_NAME = "BELL"
@@ -38,25 +41,25 @@ def _doorstations(*names: str | None) -> dict[int, Doorstation]:
 
 
 def test_a_doorstation_whose_extension_is_selected_is_not_reported() -> None:
-    result = doorstations_without_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME)], [NAME], [])
+    result = doorstations_without_function_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME)], [NAME], [])
 
     assert result == []
 
 
 def test_a_doorstation_outside_the_selection_is_reported() -> None:
-    result = doorstations_without_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME)], [], [])
+    result = doorstations_without_function_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME)], [], [])
 
     assert result == [NAME]
 
 
 def test_an_offline_extension_is_not_reported() -> None:
-    result = doorstations_without_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME)], [], [NAME])
+    result = doorstations_without_function_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME)], [], [NAME])
 
     assert result == []
 
 
 def test_a_doorstation_without_bell_buttons_is_not_reported() -> None:
-    result = doorstations_without_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME, "PIR1")], [], [])
+    result = doorstations_without_function_plan(_doorstations(NAME), [_io(str(EXT_ID), NAME, "PIR1")], [], [])
 
     assert result == []
 
@@ -67,19 +70,19 @@ def test_a_doorstation_without_bell_buttons_is_not_reported() -> None:
 def test_a_doorstation_whose_extension_has_no_name_is_skipped(page_name: str | None, io_name: str) -> None:
     # A blank name would list an empty bullet in the Repair, naming nothing the user could select. A blank IO name
     # wins over the page's name (it is not empty), so it is the name checked.
-    result = doorstations_without_plan(_doorstations(page_name), [_io(str(EXT_ID), io_name)], [], [])
+    result = doorstations_without_function_plan(_doorstations(page_name), [_io(str(EXT_ID), io_name)], [], [])
 
     assert result == []
 
 
 def test_a_blank_page_name_does_not_hide_the_name_of_the_ios() -> None:
-    result = doorstations_without_plan(_doorstations("  "), [_io(str(EXT_ID), NAME)], [], [])
+    result = doorstations_without_function_plan(_doorstations("  "), [_io(str(EXT_ID), NAME)], [], [])
 
     assert result == [NAME]
 
 
 def test_the_extension_name_of_the_ios_is_used_before_the_name_of_the_page() -> None:
-    result = doorstations_without_plan(_doorstations("UD 1"), [_io(str(EXT_ID), NAME)], [], [])
+    result = doorstations_without_function_plan(_doorstations("UD 1"), [_io(str(EXT_ID), NAME)], [], [])
 
     assert result == [NAME]
 
@@ -87,7 +90,7 @@ def test_the_extension_name_of_the_ios_is_used_before_the_name_of_the_page() -> 
 def test_several_missing_extensions_come_back_sorted_and_once_each() -> None:
     ios = [_io(str(EXT_ID), OTHER_NAME), _io(str(EXT_ID + 1), NAME), _io(str(EXT_ID + 2), OTHER_NAME)]
 
-    result = doorstations_without_plan(_doorstations(OTHER_NAME, NAME, OTHER_NAME), ios, [], [])
+    result = doorstations_without_function_plan(_doorstations(OTHER_NAME, NAME, OTHER_NAME), ios, [], [])
 
     assert result == [OTHER_NAME, NAME]
 
@@ -95,7 +98,7 @@ def test_several_missing_extensions_come_back_sorted_and_once_each() -> None:
 def test_a_selected_extension_leaves_only_the_others_in_the_list() -> None:
     ios = [_io(str(EXT_ID), OTHER_NAME), _io(str(EXT_ID + 1), NAME)]
 
-    result = doorstations_without_plan(_doorstations(OTHER_NAME, NAME), ios, [NAME], [])
+    result = doorstations_without_function_plan(_doorstations(OTHER_NAME, NAME), ios, [NAME], [])
 
     assert result == [OTHER_NAME]
 
@@ -113,7 +116,7 @@ def raised(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return create
 
 
-def _update(hint: DoorstationPlanHint, *, names: tuple[str, ...] = (NAME,), import_ios: bool = True) -> None:
+def _update(hint: DoorstationFunctionPlanHint, *, names: tuple[str, ...] = (NAME,), import_ios: bool = True) -> None:
     # Each Doorstation gets its own extension id, a repeated name included (as _doorstations numbers them).
     ios = [_io(str(EXT_ID + index), name) for index, name in enumerate(names)]
     hint.update(
@@ -128,7 +131,7 @@ def _update(hint: DoorstationPlanHint, *, names: tuple[str, ...] = (NAME,), impo
 def test_the_repair_is_written_on_every_poll_but_the_warning_only_when_the_names_change(
     raised: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
 
     with caplog.at_level(logging.WARNING):
         _update(hint)
@@ -144,7 +147,7 @@ def test_the_repair_is_written_on_every_poll_but_the_warning_only_when_the_names
 def test_an_extension_name_reaches_the_repair_as_literal_markdown_and_the_log_as_it_is(
     raised: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
     crafted = "[click](https://evil.example)"
 
     with caplog.at_level(logging.WARNING):
@@ -159,14 +162,14 @@ def test_an_extension_name_reaches_the_repair_as_literal_markdown_and_the_log_as
 def test_the_repair_is_cleared_when_no_doorstation_is_left_or_the_io_import_is_off(
     raised: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
     _update(hint)
 
     with caplog.at_level(logging.INFO):
         _update(hint, import_ios=False)
 
     assert raised.call_count == 1  # nothing written with the import off
-    assert hint_module.ir.async_delete_issue.call_args.args[2] == f"doorstation_not_in_plan_{SERVER}"
+    assert hint_module.ir.async_delete_issue.call_args.args[2] == f"doorstation_not_in_function_plan_{SERVER}"
     assert "Repair cleared" in caplog.text
 
 
@@ -183,8 +186,8 @@ def test_a_failing_check_never_reaches_the_poll_and_logs_each_error_class_once(
     def broken(*_: Any) -> list[str]:
         raise raised_errors.pop(0)
 
-    monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    monkeypatch.setattr(hint_module, "doorstations_without_function_plan", broken)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
 
     with caplog.at_level(logging.DEBUG):
         _update(hint)
@@ -202,13 +205,13 @@ def test_a_failing_check_never_reaches_the_poll_and_logs_each_error_class_once(
 def test_a_failing_check_names_the_repair_it_leaves_standing(
     raised: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
     _update(hint)
 
     def broken(*_: Any) -> list[str]:
         raise ValueError("broken")
 
-    monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+    monkeypatch.setattr(hint_module, "doorstations_without_function_plan", broken)
     with caplog.at_level(logging.ERROR):
         _update(hint)
 
@@ -222,8 +225,8 @@ def test_a_check_that_fails_before_any_worked_touches_no_repair(
     def broken(*_: Any) -> list[str]:
         raise ValueError("broken")
 
-    monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    monkeypatch.setattr(hint_module, "doorstations_without_function_plan", broken)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
     with caplog.at_level(logging.ERROR):
         _update(hint)
 
@@ -235,18 +238,18 @@ def test_a_check_that_fails_before_any_worked_touches_no_repair(
 def test_a_check_that_works_again_lets_the_same_error_class_log_its_traceback_again(
     raised: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    real = hint_module.doorstations_without_plan
+    real = hint_module.doorstations_without_function_plan
 
     def broken(*_: Any) -> list[str]:
         raise ValueError("broken")
 
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
     with caplog.at_level(logging.ERROR):
-        monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+        monkeypatch.setattr(hint_module, "doorstations_without_function_plan", broken)
         _update(hint)
-        monkeypatch.setattr(hint_module, "doorstations_without_plan", real)
+        monkeypatch.setattr(hint_module, "doorstations_without_function_plan", real)
         _update(hint)
-        monkeypatch.setattr(hint_module, "doorstations_without_plan", broken)
+        monkeypatch.setattr(hint_module, "doorstations_without_function_plan", broken)
         _update(hint)
 
     assert [r.levelno for r in caplog.records].count(logging.ERROR) == 2
@@ -255,7 +258,7 @@ def test_a_check_that_works_again_lets_the_same_error_class_log_its_traceback_ag
 def test_a_failing_delete_does_not_report_the_repair_as_cleared(
     raised: MagicMock, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
     _update(hint)
     failing_registry = MagicMock()
     failing_registry.async_delete_issue.side_effect = RuntimeError("registry gone")
@@ -271,7 +274,7 @@ def test_a_failing_delete_does_not_report_the_repair_as_cleared(
 def test_a_doorstation_that_comes_back_after_the_repair_was_cleared_warns_again(
     raised: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    hint = DoorstationPlanHint(MagicMock(), SERVER, ENTRY_ID)
+    hint = DoorstationFunctionPlanHint(MagicMock(), SERVER, ENTRY_ID)
 
     with caplog.at_level(logging.WARNING):
         _update(hint)
@@ -286,10 +289,10 @@ def _coordinator(tracker: DoorstationTracker) -> SimpleNamespace:
     return SimpleNamespace(
         server_id=SERVER,
         doorstations=tracker,
-        doorstation_plan_hint=MagicMock(),
+        doorstation_function_plan_hint=MagicMock(),
         config_entry=SimpleNamespace(data={}, options={}),
         offline_extensions=set(),
-        _doorstation_plan_hint_poll_start=float("-inf"),
+        _doorstation_function_plan_hint_poll_start=float("-inf"),
     )
 
 
@@ -299,12 +302,12 @@ def test_the_coordinator_leaves_the_hint_alone_until_a_doorstation_read_answered
     coordinator = _coordinator(tracker)
     options = coordinator.config_entry.options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0, scraped=True)
-    coordinator.doorstation_plan_hint.update.assert_not_called()
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 1.0, scraped=True)
+    coordinator.doorstation_function_plan_hint.update.assert_not_called()
 
     tracker.update({EXT_ID: Doorstation(ext_id=EXT_ID, camera_id=1, name=NAME)})
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0, scraped=True)
-    coordinator.doorstation_plan_hint.update.assert_called_once()
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 1.0, scraped=True)
+    coordinator.doorstation_function_plan_hint.update.assert_called_once()
 
 
 def test_an_older_poll_that_ends_after_a_newer_one_leaves_the_hint_alone() -> None:
@@ -315,15 +318,15 @@ def test_an_older_poll_that_ends_after_a_newer_one_leaves_the_hint_alone() -> No
     options = coordinator.config_entry.options
     newer_ios = [_io(str(EXT_ID), NAME)]
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, newer_ios, options, 20.0, scraped=True)
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 10.0, scraped=True)
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, newer_ios, options, 20.0, scraped=True)
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 10.0, scraped=True)
 
-    coordinator.doorstation_plan_hint.update.assert_called_once()
-    assert coordinator.doorstation_plan_hint.update.call_args.kwargs["ios"] is newer_ios
+    coordinator.doorstation_function_plan_hint.update.assert_called_once()
+    assert coordinator.doorstation_function_plan_hint.update.call_args.kwargs["ios"] is newer_ios
 
     # A poll that started later still goes through.
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 30.0, scraped=True)
-    assert coordinator.doorstation_plan_hint.update.call_count == 2
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 30.0, scraped=True)
+    assert coordinator.doorstation_function_plan_hint.update.call_count == 2
 
 
 def test_a_poll_that_read_no_config_page_leaves_the_hint_alone() -> None:
@@ -334,12 +337,12 @@ def test_a_poll_that_read_no_config_page_leaves_the_hint_alone() -> None:
     coordinator = _coordinator(tracker)
     options = coordinator.config_entry.options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 20.0, scraped=False)
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 20.0, scraped=False)
 
-    coordinator.doorstation_plan_hint.update.assert_not_called()
+    coordinator.doorstation_function_plan_hint.update.assert_not_called()
     # It sets no start either: a poll that started earlier and did read the page still updates the hint.
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 10.0, scraped=True)
-    coordinator.doorstation_plan_hint.update.assert_called_once()
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 10.0, scraped=True)
+    coordinator.doorstation_function_plan_hint.update.assert_called_once()
 
 
 def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_the_poll() -> None:
@@ -350,14 +353,14 @@ def test_the_coordinator_leaves_the_hint_alone_when_the_options_changed_during_t
     options_at_poll = {"import_ios": False}
     coordinator.config_entry.options = {"import_ios": True}
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options_at_poll, 20.0, scraped=True)
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options_at_poll, 20.0, scraped=True)
 
-    coordinator.doorstation_plan_hint.update.assert_not_called()
+    coordinator.doorstation_function_plan_hint.update.assert_not_called()
     # A skipped poll leaves the start alone: an earlier poll with the current options still updates the hint.
-    ComexioCoordinator._update_doorstation_plan_hint(
+    ComexioCoordinator._update_doorstation_function_plan_hint(
         coordinator, [], coordinator.config_entry.options, 10.0, scraped=True
     )
-    coordinator.doorstation_plan_hint.update.assert_called_once()
+    coordinator.doorstation_function_plan_hint.update.assert_called_once()
 
 
 @pytest.mark.parametrize("scraped", [True, False])
@@ -402,7 +405,7 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
         _async_refresh_system_info_storage=AsyncMock(),
         _async_refresh_onewire_status=AsyncMock(),
         _async_refresh_doorstations=overlapping_poll_fetches,
-        _update_doorstation_plan_hint=MagicMock(),
+        _update_doorstation_function_plan_hint=MagicMock(),
         # The rest of a poll that reads the flag (as the overlapping poll left it) after the hint.
         _note_comexio_reachable=MagicMock(),
         _clear_certificate_changed=MagicMock(),
@@ -415,7 +418,7 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
 
     asyncio.run(ComexioCoordinator._async_run_update(coordinator))
 
-    hint_call = coordinator._update_doorstation_plan_hint.call_args
+    hint_call = coordinator._update_doorstation_function_plan_hint.call_args
     assert hint_call.args[1] is original
     assert hint_call.args[2] == 100.0
     assert hint_call.kwargs == {"scraped": scraped}
@@ -428,7 +431,7 @@ def test_the_coordinator_reads_the_selection_and_the_import_from_the_options_of_
     options = {"import_ios": False, "logikplan_io_extensions": [NAME]}
     coordinator.config_entry.options = options
 
-    ComexioCoordinator._update_doorstation_plan_hint(coordinator, [], options, 1.0, scraped=True)
+    ComexioCoordinator._update_doorstation_function_plan_hint(coordinator, [], options, 1.0, scraped=True)
 
-    kwargs = coordinator.doorstation_plan_hint.update.call_args.kwargs
+    kwargs = coordinator.doorstation_function_plan_hint.update.call_args.kwargs
     assert (kwargs["selected_extensions"], kwargs["import_ios"]) == ([NAME], False)

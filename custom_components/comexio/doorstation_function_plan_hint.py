@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
-from .const import DOMAIN, ISSUE_DOORSTATION_NOT_IN_PLAN, one_line
+from .const import DOMAIN, ISSUE_DOORSTATION_NOT_IN_FUNCTION_PLAN, one_line
 from .doorstation import doorbell_ios, doorstation_ext_name
 from .issue_owner import async_create_entry_issue
 from .unsupported_ios import markdown_text
@@ -26,12 +26,12 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-def doorstation_plan_issue_id(server_id: str) -> str:
+def doorstation_function_plan_issue_id(server_id: str) -> str:
     """The Repair's issue id of one server."""
-    return f"{ISSUE_DOORSTATION_NOT_IN_PLAN}_{server_id}"
+    return f"{ISSUE_DOORSTATION_NOT_IN_FUNCTION_PLAN}_{server_id}"
 
 
-def doorstations_without_plan(
+def doorstations_without_function_plan(
     doorstations: Mapping[int, Doorstation],
     ios: Iterable[Mapping[str, Any]],
     selected_extensions: Iterable[str],
@@ -56,7 +56,7 @@ def doorstations_without_plan(
     return sorted(missing)
 
 
-class DoorstationPlanHint:
+class DoorstationFunctionPlanHint:
     """Per-entry state: the Repair for Doorstations outside the IO function plan and the names it reports."""
 
     def __init__(self, hass: HomeAssistant, server_id: str, entry_id: str) -> None:
@@ -68,7 +68,7 @@ class DoorstationPlanHint:
 
     @property
     def issue_id(self) -> str:
-        return doorstation_plan_issue_id(self._server_id)
+        return doorstation_function_plan_issue_id(self._server_id)
 
     def update(
         self,
@@ -109,7 +109,7 @@ class DoorstationPlanHint:
     ) -> None:
         # Without the IO import no IO reaches the bell check, and a bell that is not imported cannot ring anyway.
         names = (
-            tuple(doorstations_without_plan(doorstations, ios, selected_extensions, offline_extensions))
+            tuple(doorstations_without_function_plan(doorstations, ios, selected_extensions, offline_extensions))
             if import_ios
             else ()
         )
@@ -134,7 +134,7 @@ class DoorstationPlanHint:
             self.issue_id,
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
-            translation_key=ISSUE_DOORSTATION_NOT_IN_PLAN,
+            translation_key=ISSUE_DOORSTATION_NOT_IN_FUNCTION_PLAN,
             translation_placeholders={"server_id": self._server_id, "extensions": names_markdown},
         )
         if names != self._reported:

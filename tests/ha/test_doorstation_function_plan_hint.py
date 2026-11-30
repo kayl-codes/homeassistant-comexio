@@ -13,7 +13,7 @@ from custom_components.comexio.const import CONF_FUNCTION_PLAN_IO_EXTENSIONS, CO
 from .conftest import SERVER_ID
 
 EXTENSION = "UD 1"
-ISSUE_ID = f"doorstation_not_in_plan_{SERVER_ID}"
+ISSUE_ID = f"doorstation_not_in_function_plan_{SERVER_ID}"
 IMPORT_IOS = "import_ios"
 
 

@@ -651,7 +651,7 @@
       "title": "Comexio function block check did not run ({server_id})",
       "description": "The integration could not check which function blocks Comexio {version} on this server provides ({reason}). Until the check succeeds, features that place the block(s) **{blocks}** in function plans (trigger markers `[TRIG]`) are disabled so no broken elements are written.\n\nThis is not a sign of an incompatible firmware. The check runs again on every poll and this repair disappears once it succeeds. If it stays, check the Home Assistant log and **[report it on GitHub]({issue_url})**."
     },
-    "doorstation_not_in_plan": {
+    "doorstation_not_in_function_plan": {
       "title": "Doorstation without function plan assignment",
       "description": "The Doorstation extension(s) **{extensions}** on {server_id} are not selected for the IO function plan, so Comexio sends no bell push and the doorbell event never rings. Add the extension under **Extensions managed as IO cluster plans** in the integration options, then run the sync."
     },

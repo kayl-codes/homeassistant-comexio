@@ -1150,7 +1150,7 @@ async def _none_coroutine(*_: Any) -> None:
     return None
 
 
-def test_removing_the_entry_takes_the_doorstation_plan_repair_away(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_removing_the_entry_takes_the_doorstation_function_plan_repair_away(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = MagicMock()
     monkeypatch.setattr(comexio_init, "ir", registry)
     monkeypatch.setattr(comexio_init, "persistent_notification", MagicMock())
@@ -1164,4 +1164,4 @@ def test_removing_the_entry_takes_the_doorstation_plan_repair_away(monkeypatch: 
     _run(comexio_init.async_remove_entry(MagicMock(), entry))
 
     # Linked to the entry only from Home Assistant 2026.11: an older one would keep it until its restart.
-    assert f"doorstation_not_in_plan_{SERVER}" in _deleted(registry)
+    assert f"doorstation_not_in_function_plan_{SERVER}" in _deleted(registry)

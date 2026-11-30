@@ -651,7 +651,7 @@
       "title": "Vérification des blocs fonctionnels Comexio non effectuée ({server_id})",
       "description": "L'intégration n'a pas pu vérifier quels blocs fonctionnels Comexio {version} fournit sur ce serveur ({reason}). Tant que la vérification n'aboutit pas, les fonctions qui placent le(s) bloc(s) **{blocks}** dans les plans fonctionnels (marqueurs déclencheurs `[TRIG]`) sont désactivées afin qu'aucun élément défectueux ne soit créé.\n\nCe n'est pas le signe d'un firmware incompatible. La vérification est relancée à chaque interrogation et cette réparation disparaît dès qu'elle aboutit. Si elle persiste, consultez le journal de Home Assistant et **[signalez-le sur GitHub]({issue_url})**."
     },
-    "doorstation_not_in_plan": {
+    "doorstation_not_in_function_plan": {
       "title": "Doorstation sans affectation au plan de fonctions",
       "description": "Les extensions Doorstation **{extensions}** sur {server_id} ne sont pas sélectionnées pour le plan de fonctions des IO : Comexio n'envoie donc aucune impulsion de sonnette et l'événement de sonnette ne se déclenche jamais. Ajoutez l'extension sous **Extensions gérées comme plans de cluster IO** dans les options de l'intégration, puis lancez la synchronisation."
     },

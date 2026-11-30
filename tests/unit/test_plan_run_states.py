@@ -243,7 +243,7 @@ class _FakeCoordinator(SimpleNamespace):
     _async_refresh_system_info_storage = AsyncMock()
     _async_refresh_onewire_status = AsyncMock()
     _async_refresh_doorstations = AsyncMock()
-    _update_doorstation_plan_hint = MagicMock()
+    _update_doorstation_function_plan_hint = MagicMock()
     _merge_onewire_values = ComexioCoordinator._merge_onewire_values
     update_onewire = ComexioCoordinator.update_onewire
     _pending_onewire_values = ComexioCoordinator._pending_onewire_values

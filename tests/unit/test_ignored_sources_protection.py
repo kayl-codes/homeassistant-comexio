@@ -558,7 +558,7 @@ def test_the_poll_hands_both_audits_the_options_it_built_conf_from() -> None:
     coordinator.unsupported_ios = MagicMock(async_update=AsyncMock())
     coordinator.doorstations = MagicMock(known={})
     coordinator.offline_extensions = set()
-    coordinator.doorstation_plan_hint = MagicMock()
+    coordinator.doorstation_function_plan_hint = MagicMock()
     coordinator.api = MagicMock(comexio_version="2.0")
     coordinator.async_check_orphaned_statistics = AsyncMock()
     for name in (

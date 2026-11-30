@@ -172,8 +172,8 @@ ISSUE_IMPORT_DISABLED = "import_disabled"
 # IOs of a type the integration has no entity for yet (unsupported_ios.py); id "{key}_{server_id}".
 ISSUE_UNSUPPORTED_IO_TYPES = "unsupported_io_types"
 # A Doorstation whose extension is not selected for the IO function plan, so its bell never pushes
-# (doorstation_plan_hint.py); id "{key}_{server_id}".
-ISSUE_DOORSTATION_NOT_IN_PLAN = "doorstation_not_in_plan"
+# (doorstation_function_plan_hint.py); id "{key}_{server_id}".
+ISSUE_DOORSTATION_NOT_IN_FUNCTION_PLAN = "doorstation_not_in_function_plan"
 # Units of meter readings no output can be set to. Comexio's type table marks some of them as
 # outputs ($IOInputTypes input false: the Smart Meter's E1-E3 in Wh, S in VA, Q and DQ in var);
 # as a writable number such an IO would offer a set point, so it gets no entity (#196). Since

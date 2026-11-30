@@ -80,7 +80,7 @@ from .coordinator import (
     plan_preview_store,
     saved_config_store,
 )
-from .doorstation_plan_hint import doorstation_plan_issue_id
+from .doorstation_function_plan_hint import doorstation_function_plan_issue_id
 from .entity import track_quickbus_devices
 from .media_source import DoorstationPictureView, forget_gallery_read_slots
 from .orphaned_statistics import find_unit_mismatches, legacy_statistic_prefixes
@@ -1223,7 +1223,7 @@ async def _async_drop_entry_leftovers(hass: HomeAssistant, entry: ConfigEntry) -
         # Linked to the entry only from Home Assistant 2026.11: an older one keeps these until its restart.
         ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_WEBHOOK_COMMANDS_STUCK}_{server_id}")
         ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_WEBHOOK_RESTART}_{server_id}")
-        ir.async_delete_issue(hass, DOMAIN, doorstation_plan_issue_id(server_id))
+        ir.async_delete_issue(hass, DOMAIN, doorstation_function_plan_issue_id(server_id))
         persistent_notification.async_dismiss(hass, webhook_restart_notification_id(server_id))
     async_remove_auto_accept(hass, entry)  # first: a failure of the cleanup after it must not leave a wait
     async_remove_certificate_pushes(hass, entry)
