@@ -6,11 +6,10 @@ import time
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.repairs import RepairsFlow
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
-from homeassistant.util import slugify
 import voluptuous as vol
 
 from .certificate import (
@@ -620,6 +619,110 @@ class ComexioRepairFlow(RepairsFlow):
             ),
         )
 
+    def _sync_press_refused(self, entry, coordinator, action: str):
+        """The abort for a press the sync button would not run now, else None.
+
+        The press runs non-blocking, so a press the button turns away would be reported as started and the repair
+        removed with it; the reasons are checked here instead. Accepted limit: a sync, function plan restore or
+        function plan edit that starts between this check and the button's own one still gets the press turned
+        away by the button (its warning), while the repair reports it as started; the next audit raises the repair
+        again.
+        """
+        server_id = entry.data.get(CONF_SERVER_ID)
+        # The audit raises this repair during the entry's first refresh, before setup stores the coordinator and
+        # long before the button platform registers press_action, and it outlives a reload or a failed setup:
+        # until the entry is loaded there is no sync button to press.
+        if coordinator is None or entry.state is not ConfigEntryState.LOADED:
+            # Loaded without a coordinator is a setup that never stored it: a fault, not a wait.
+            _LOGGER.log(
+                logging.WARNING if entry.state is ConfigEntryState.LOADED else logging.INFO,
+                "[%s] Repair action %s refused: the entry is not loaded (%s, coordinator %s)",
+                server_id,
+                action,
+                entry.state,
+                "missing" if coordinator is None else "stored",
+            )
+            return self.async_abort(reason="entry_loading")
+        if not server_id:
+            return self.async_abort(reason="missing_server_id")
+        # What ComexioSyncButton._async_acquire_sync_lock turns away (the sync lock also covers a range check and a
+        # reload); in_sync was checked before the form.
+        if (
+            coordinator._sync_lock.locked()
+            or coordinator._restore_lock.locked()
+            or coordinator.plan_edits_running
+            or coordinator.unloading
+        ):
+            _LOGGER.info(
+                "[%s] Repair action %s refused: a sync, range check, function plan restore or edit or unload runs",
+                server_id,
+                action,
+            )
+            return self.async_abort(reason="sync_blocked")
+        return None
+
+    def _sync_button_entity_id(self, server_id: str) -> str | None:
+        """entity_id of the entry's sync button if it can take a press: registered and enabled (it has a state).
+
+        Home Assistant derives the button's entity_id, so only the registry knows it.
+        """
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "button", DOMAIN, f"comexio_{server_id}_webio_sync_start_btn"
+        )
+        return entity_id if entity_id and self.hass.states.get(entity_id) is not None else None
+
+    async def _async_press_sync_action(self, entry, action: str, coordinator):
+        """Press the sync button with the chosen action, then refresh the loaded entry's coordinator."""
+        if (refused := self._sync_press_refused(entry, coordinator, action)) is not None:
+            return refused
+        server_id = entry.data[CONF_SERVER_ID]
+        if (btn_entity_id := self._sync_button_entity_id(server_id)) is None:
+            _LOGGER.warning("[%s] Repair action %s refused: the sync button is missing or disabled", server_id, action)
+            return self.async_abort(reason="sync_button_unavailable")
+
+        _LOGGER.warning(
+            "Repair gestartet: issue_id=%s action=%s data=%s",
+            self.issue_id,
+            action,
+            self.issue_data,
+        )
+
+        try:
+            await self.hass.services.async_call(
+                DOMAIN,
+                "press_action",
+                {"entity_id": btn_entity_id, "action": action},
+                blocking=False,  # Use non-blocking to avoid UI timeout
+            )
+        except Exception:
+            _LOGGER.exception("[%s] Repair action %s failed", server_id, action)
+            return self.async_abort(reason="sync_failed")
+
+        await asyncio.sleep(0.5)
+        await self._async_refresh_after_press(entry, coordinator, server_id, action)
+
+        # The press runs in the background (non-blocking): this says it started, not that it succeeded.
+        return self.async_create_entry(
+            title=f"Aktion '{action}' gestartet" if self.hass.config.language == "de" else f"Action '{action}' started",
+            data={},
+        )
+
+    async def _async_refresh_after_press(self, entry, coordinator, server_id: str, action: str) -> None:
+        """Refresh the loaded entry's coordinator after the press, best effort.
+
+        A press that took the sync lock makes this refresh skip the audit (in_sync), and a sync that fails in the
+        background raises the repair again with the next audit. Not on an entry an unload or reload took meanwhile:
+        that coordinator is being shut down, its successor audits in its first refresh. The press is out by now, so a
+        failed refresh is logged, not reported as a failed action: the user would retry an action that is running.
+        """
+        if entry.state is not ConfigEntryState.LOADED or self.hass.data[DOMAIN].get(entry.entry_id) is not coordinator:
+            _LOGGER.debug("[%s] Repair action %s: entry unloaded or reloaded meanwhile, no refresh", server_id, action)
+            return
+        try:
+            await coordinator.async_refresh()
+        except Exception:
+            _LOGGER.exception("[%s] Repair action %s started, but the refresh after it failed", server_id, action)
+
     async def async_step_select_action(self, user_input=None):
         """Handle the action selected by the user."""
         entry_id = self.issue_data.get("entry_id")
@@ -653,55 +756,7 @@ class ComexioRepairFlow(RepairsFlow):
 
                 return self.async_create_entry(title="Ignored", data={})
 
-            # Trigger sync actions via the registered button service
-            _LOGGER.warning(
-                "Repair gestartet: issue_id=%s action=%s data=%s",
-                self.issue_id,
-                action,
-                self.issue_data,
-            )
-
-            server_id = entry.data.get(CONF_SERVER_ID)
-
-            if not server_id:
-                return self.async_abort(reason="missing_server_id")
-
-            # Resolve the entity ID for the sync button
-            ent_reg = er.async_get(self.hass)
-            sync_btn_uid = f"comexio_{server_id}_webio_sync_start_btn"
-            btn_entity_id = ent_reg.async_get_entity_id("button", DOMAIN, sync_btn_uid)
-
-            # Prepare service call for the sync action
-            service_data = {
-                "entity_id": btn_entity_id or f"button.comexio_{slugify(server_id)}_webio_sync_start",
-                "action": action,
-            }
-
-            try:
-                await self.hass.services.async_call(
-                    DOMAIN,
-                    "press_action",
-                    service_data,
-                    blocking=False,  # Use non-blocking to avoid UI timeout
-                )
-
-                coordinator = self.hass.data[DOMAIN][entry.entry_id]
-
-                await asyncio.sleep(0.5)
-
-                # Refresh coordinator data to verify the repair
-                await coordinator.async_refresh()
-
-                return self.async_create_entry(
-                    title=f"Aktion '{action}' erfolgreich ausgeführt"
-                    if self.hass.config.language == "de"
-                    else f"Action '{action}' executed successfully",
-                    data={},
-                )
-
-            except Exception as err:
-                _LOGGER.exception("Repair Fehler: %s", err)
-                return self.async_abort(reason="sync_failed")
+            return await self._async_press_sync_action(entry, action, coordinator)
 
         # Build the repair UI form
         is_de = self.hass.config.language == "de"

@@ -405,9 +405,12 @@
         },
         "abort": {
           "already_in_sync": "A synchronization is already running for this Comexio instance. Please wait for it to finish before starting another one.",
+          "entry_loading": "Comexio is not loaded right now: it is still loading or reloading, or its setup failed. Try again once the integration shows as loaded.",
           "entry_not_found": "The associated config entry could not be found — it may have been removed.",
           "missing_entry_id": "No config entry ID was provided with this repair issue.",
           "missing_server_id": "The config entry is missing its server ID.",
+          "sync_blocked": "A sync, Web-IO range check, function plan restore or function plan edit is running, or Comexio is unloading. Try again once it has finished.",
+          "sync_button_unavailable": "The Comexio sync button (WebIO Sync Start) is missing or disabled, so the action cannot be started. Enable the button in its entity settings and try again.",
           "sync_failed": "The sync action failed to start. Check the Home Assistant logs for details."
         }
       }
@@ -423,9 +426,12 @@
         },
         "abort": {
           "already_in_sync": "A synchronization is already running for this Comexio instance. Please wait for it to finish before starting another one.",
+          "entry_loading": "Comexio is not loaded right now: it is still loading or reloading, or its setup failed. Try again once the integration shows as loaded.",
           "entry_not_found": "The associated config entry could not be found — it may have been removed.",
           "missing_entry_id": "No config entry ID was provided with this repair issue.",
           "missing_server_id": "The config entry is missing its server ID.",
+          "sync_blocked": "A sync, Web-IO range check, function plan restore or function plan edit is running, or Comexio is unloading. Try again once it has finished.",
+          "sync_button_unavailable": "The Comexio sync button (WebIO Sync Start) is missing or disabled, so the action cannot be started. Enable the button in its entity settings and try again.",
           "sync_failed": "The sync action failed to start. Check the Home Assistant logs for details."
         }
       }

@@ -405,9 +405,12 @@
         },
         "abort": {
           "already_in_sync": "Ya hay una sincronización en curso para esta instancia de Comexio. Espere a que termine antes de iniciar otra.",
+          "entry_loading": "La integración Comexio no está cargada en este momento: se está cargando o recargando, o su configuración ha fallado. Vuelva a intentarlo cuando la integración aparezca como cargada.",
           "entry_not_found": "No se encontró la entrada de configuración asociada — es posible que se haya eliminado.",
           "missing_entry_id": "No se proporcionó ningún ID de entrada de configuración para este problema de reparación.",
           "missing_server_id": "A la entrada de configuración le falta el ID del servidor.",
+          "sync_blocked": "Se está ejecutando una sincronización, una comprobación de rango Web-IO, una restauración o una edición de un plan de funciones, o Comexio se está descargando. Inténtelo de nuevo cuando termine.",
+          "sync_button_unavailable": "El botón de sincronización de Comexio (Iniciar Sincronización WebIO) falta o está desactivado, por lo que la acción no se puede iniciar. Active el botón en la configuración de la entidad e inténtelo de nuevo.",
           "sync_failed": "No se pudo iniciar la acción de sincronización. Consulte los registros de Home Assistant para más detalles."
         }
       }
@@ -423,9 +426,12 @@
         },
         "abort": {
           "already_in_sync": "Ya hay una sincronización en curso para esta instancia de Comexio. Espere a que termine antes de iniciar otra.",
+          "entry_loading": "La integración Comexio no está cargada en este momento: se está cargando o recargando, o su configuración ha fallado. Vuelva a intentarlo cuando la integración aparezca como cargada.",
           "entry_not_found": "No se encontró la entrada de configuración asociada — es posible que se haya eliminado.",
           "missing_entry_id": "No se proporcionó ningún ID de entrada de configuración para este problema de reparación.",
           "missing_server_id": "A la entrada de configuración le falta el ID del servidor.",
+          "sync_blocked": "Se está ejecutando una sincronización, una comprobación de rango Web-IO, una restauración o una edición de un plan de funciones, o Comexio se está descargando. Inténtelo de nuevo cuando termine.",
+          "sync_button_unavailable": "El botón de sincronización de Comexio (Iniciar Sincronización WebIO) falta o está desactivado, por lo que la acción no se puede iniciar. Active el botón en la configuración de la entidad e inténtelo de nuevo.",
           "sync_failed": "No se pudo iniciar la acción de sincronización. Consulte los registros de Home Assistant para más detalles."
         }
       }
