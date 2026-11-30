@@ -694,30 +694,34 @@ class ComexioRepairFlow(RepairsFlow):
                 {"entity_id": btn_entity_id, "action": action},
                 blocking=False,  # Use non-blocking to avoid UI timeout
             )
-
-            await asyncio.sleep(0.5)
-
-            # Best effort: a press that took the sync lock makes this refresh skip the audit (in_sync), and a sync
-            # that fails in the background raises the repair again with the next audit. Not on an entry an unload or
-            # reload took meanwhile: that coordinator is being shut down, its successor audits in its first refresh.
-            if entry.state is ConfigEntryState.LOADED and self.hass.data[DOMAIN].get(entry.entry_id) is coordinator:
-                await coordinator.async_refresh()
-            else:
-                _LOGGER.debug(
-                    "[%s] Repair action %s: entry unloaded or reloaded meanwhile, no refresh", server_id, action
-                )
-
-            # The press runs in the background (non-blocking): this says it started, not that it succeeded.
-            return self.async_create_entry(
-                title=f"Aktion '{action}' gestartet"
-                if self.hass.config.language == "de"
-                else f"Action '{action}' started",
-                data={},
-            )
-
-        except Exception as err:
-            _LOGGER.exception("[%s] Repair action %s failed: %s", server_id, action, err)
+        except Exception:
+            _LOGGER.exception("[%s] Repair action %s failed", server_id, action)
             return self.async_abort(reason="sync_failed")
+
+        await asyncio.sleep(0.5)
+        await self._async_refresh_after_press(entry, coordinator, server_id, action)
+
+        # The press runs in the background (non-blocking): this says it started, not that it succeeded.
+        return self.async_create_entry(
+            title=f"Aktion '{action}' gestartet" if self.hass.config.language == "de" else f"Action '{action}' started",
+            data={},
+        )
+
+    async def _async_refresh_after_press(self, entry, coordinator, server_id: str, action: str) -> None:
+        """Refresh the loaded entry's coordinator after the press, best effort.
+
+        A press that took the sync lock makes this refresh skip the audit (in_sync), and a sync that fails in the
+        background raises the repair again with the next audit. Not on an entry an unload or reload took meanwhile:
+        that coordinator is being shut down, its successor audits in its first refresh. The press is out by now, so a
+        failed refresh is logged, not reported as a failed action: the user would retry an action that is running.
+        """
+        if entry.state is not ConfigEntryState.LOADED or self.hass.data[DOMAIN].get(entry.entry_id) is not coordinator:
+            _LOGGER.debug("[%s] Repair action %s: entry unloaded or reloaded meanwhile, no refresh", server_id, action)
+            return
+        try:
+            await coordinator.async_refresh()
+        except Exception:
+            _LOGGER.exception("[%s] Repair action %s started, but the refresh after it failed", server_id, action)
 
     async def async_step_select_action(self, user_input=None):
         """Handle the action selected by the user."""

@@ -239,19 +239,33 @@ def test_an_entry_without_server_id_presses_nothing() -> None:
     coordinator.async_refresh.assert_not_awaited()
 
 
-@pytest.mark.parametrize("failing", ["press", "refresh"])
-def test_a_failing_press_or_refresh_is_reported_as_failed_and_keeps_the_repair(failing: str) -> None:
+def test_a_failing_press_is_reported_as_failed_and_keeps_the_repair() -> None:
     coordinator = _coordinator()
     flow, hass = _flow({ENTRY_ID: coordinator})
-    failure = RuntimeError("boom")
-    if failing == "press":
-        hass.services.async_call.side_effect = failure
-    else:
-        coordinator.async_refresh.side_effect = failure
+    hass.services.async_call.side_effect = RuntimeError("boom")
 
     result = _submit(flow, "full_sync")
 
     assert (result["type"], result["reason"]) == ("abort", "sync_failed")
     assert not result["deleted_issue"]
-    if failing == "press":
-        coordinator.async_refresh.assert_not_awaited()
+    coordinator.async_refresh.assert_not_awaited()
+
+
+def test_a_refresh_that_fails_after_the_press_still_reports_the_action_started(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The press is out and the action runs: "sync failed" would make the user retry a running action.
+    coordinator = _coordinator()
+    coordinator.async_refresh.side_effect = RuntimeError("boom")
+    flow, hass = _flow({ENTRY_ID: coordinator})
+
+    with caplog.at_level(logging.ERROR, logger=repairs_module.__name__):
+        result = _submit(flow, "full_sync")
+
+    assert (result["type"], result["title"]) == ("create_entry", "Action 'full_sync' started")
+    hass.services.async_call.assert_awaited_once()
+    coordinator.async_refresh.assert_awaited_once_with()
+    logged = [r for r in caplog.records if "refresh after it failed" in r.getMessage()]
+    assert [r.exc_info is not None for r in logged] == [True]
+    # No second line that reads like the action itself failed.
+    assert "Repair action full_sync failed" not in caplog.text
