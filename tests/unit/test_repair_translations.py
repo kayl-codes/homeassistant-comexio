@@ -406,7 +406,15 @@ def test_the_routing_table_matches_async_step_init() -> None:
 
 def test_the_flow_graph_finds_the_known_aborts() -> None:
     """Guards against a discovery that silently finds nothing (a renamed class or step)."""
-    assert {"entry_not_found", "sync_failed", "already_in_sync"} <= _reachable_reasons("async_step_select_action")
+    assert {
+        "entry_not_found",
+        "entry_loading",
+        "missing_server_id",
+        "sync_blocked",
+        "sync_button_unavailable",
+        "sync_failed",
+        "already_in_sync",
+    } <= (_reachable_reasons("async_step_select_action"))
     assert "sync_running" in _reachable_reasons("async_step_uninstall_cleanup")
 
 
