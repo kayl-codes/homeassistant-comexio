@@ -9,6 +9,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); version
 
 ---
 
+## [0.50.0-rc3] — 2026-12-01
+
+Covers everything since v0.50.0-rc2.
+
+### ✨ New Features
+- **Repair for a Doorstation outside the function plan (#358):** a Doorstation whose bell buttons sit on an extension that is not ticked under **Extensions managed as IO cluster plans** gets no bell push, so its doorbell event stays silent. The repair **Doorstation without function plan assignment** (warning, not fixable) names those extensions. It clears itself once they are ticked, the IO import is switched off, or none is left; offline extensions are not named. Not yet verified against a real Doorstation: that the bell rings after ticking the extension and running the sync.
+- **Key-press IOs are buttons (#180):** a writable IO output (not a Quickbus IO) that Comexio resets to 0 by itself right after a 1 now becomes a `button` instead of a `switch`: the Multiroom-Server's `Next1`, `Prev1`, `Play1`, `Pause1` and `Toggle1`, a Touchpanel's `DisplayOn1` and a Doorstation's `Screenshot1` (taking a screenshot). Pressing writes a single 1 and is never repeated, because a second write would be a second key press; the reset runs inside Comexio, so nothing is added to the `HA - TRIGGER` function plan. The rule follows the `momentary` flag aiocomexio sets, plus a list in `const.py` (`MOMENTARY_IO_EXCEPTIONS`) for IOs the flag does not cover yet; today that is `Screenshot1`.
+
+### 🐛 Bug Fixes & Refactoring
+- **Web-IO repair presses the sync button only when the entry can take it (#359):** the sync repair raised while an entry was still loading could be clicked before the entry was set up; the click then failed with a `KeyError` and was reported as "sync failed". The repair now refuses with a message and presses nothing while the entry is not loaded, while a sync, a restore or a function plan edit blocks the sync button, or while that button is missing or disabled. Its dialog says "started", since the sync runs in the background; a failing refresh after the press is logged and no longer reported as a failed sync.
+- **French and Spanish translations use "function plan" (#360):** the repair, option and notification texts of `fr` and `es` said "plan de fonctions" / "plan de funciones"; they now use "function plan" as the project's terminology requires (SH-433). Only the term changes; the function-block wording stays as it was.
+
+### ⚠️ Requirements & Notes
+- **Switches of key-press IOs are replaced:** the former `switch` entities of the IOs listed under "Key-press IOs are buttons" are removed at the next start and a `button` with the same address-based name takes over (`button.<server>_<extension>_<identifier>`). Automations, scripts and dashboards that used the switch must call `button.press` on it instead; the recorded history of the old switch is not carried over.
+
+---
+
 ## [0.50.0-rc2] — 2026-11-27
 
 Covers everything since v0.50.0-rc1.
@@ -579,7 +596,8 @@ Covers everything since v0.10.0, including the pre-releases v0.11.0-rc1/rc2 and 
 - Enforced Unix (LF) line endings for native Linux/HA compatibility.
 - Added bilingual README (English & German) with step-by-step installation guide.
 
-[Unreleased]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc2...HEAD
+[Unreleased]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc3...HEAD
+[0.50.0-rc3]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc2...v0.50.0-rc3
 [0.50.0-rc2]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc1...v0.50.0-rc2
 [0.50.0-rc1]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.43.0...v0.50.0-rc1
 [0.43.0]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.42.0...v0.43.0
