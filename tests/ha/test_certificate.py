@@ -1501,7 +1501,8 @@ async def test_the_pinned_certificate_back_sets_a_read_only_entry_up_in_full(
     full = hass.data[DOMAIN][pinned_entry.entry_id]
     assert full is not read_only
     assert full.started_from_saved_config is False
-    assert comexio_checks.checks.call_count == comexio_checks.rename_migration.call_count == 2
+    assert comexio_checks.checks.call_count == 2
+    assert comexio_checks.rename_migration.call_count == 2
     assert er.async_get(hass).async_get(ORPHANED_MARKER) is None  # the full setup caught the cleanup up
 
 
@@ -1951,14 +1952,16 @@ async def test_another_certificate_is_pushed_urgently_once(hass: HomeAssistant, 
     async_report_certificate_changed(hass, pinned_entry, OTHER)
     await hass.async_block_till_done()
 
-    assert len(phone) == len(family) == 1
+    assert len(phone) == 1
+    assert len(family) == 1
     push = phone[0].data
     assert push["title"] == "Comexio: certificate changed"
     assert f"New (SHA-256): {OTHER_SHOWN}" in push["message"]
     assert f"Pinned (SHA-256): {PINNED_SHOWN}" in push["message"]
     assert HOST in push["message"]
     assert push["data"]["tag"] == f"{DOMAIN}_certificate_{pinned_entry.entry_id}"
-    assert push["data"]["url"] == push["data"]["clickAction"] == "/config/repairs"
+    assert push["data"]["url"] == "/config/repairs"
+    assert push["data"]["clickAction"] == "/config/repairs"
     assert push["data"]["group"] == f"{DOMAIN}_{SERVER_ID}"
     assert push["data"]["priority"] == "high"
     assert push["data"]["channel"] == "alarm_stream"
@@ -2958,7 +2961,8 @@ async def _waiting_for_the_button(
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
-    assert _messages(phone) == _messages(family) == ["push"]
+    assert _messages(phone) == ["push"]
+    assert _messages(family) == ["push"]
     api_returns["login"] = True
     api_attributes.clear()
     certificate_handshake.reset_mock()

@@ -1172,7 +1172,9 @@ def test_the_forced_run_keeps_its_marker_for_a_never_held_command_when_the_old_i
     assert _run(coordinator.async_force_webhook_migration()) == "needs_restart"
 
     assert held["Protocol"] == WEBIO_PROTOCOL_HTTPS
-    assert security.protocol_write == security.last_write == NOW  # moved forward by the write, never back
+    # Both moved forward by the write, never back.
+    assert security.protocol_write == NOW
+    assert security.last_write == NOW
 
 
 @pytest.mark.parametrize("missing", ["cmd_id", "device_id", "target"])
