@@ -28,6 +28,7 @@ cached catalog reflects, and correlate it against the same stamp on plan backup
 snapshots (function_plan_backup.py).
 """
 
+from collections import Counter
 import copy
 import logging
 from typing import Any
@@ -39,11 +40,20 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .function_plan_block_keys import NO_FUB_BASE, block_ids_changed
+from .function_plan_block_keys import NO_FUB_BASE, block_ids_changed, catalog_entry_key
 
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
+
+# Category Comexio gives the blocks a user builds himself ("in-app" blocks). Unlike the firmware's
+# blocks they come and go whenever the user builds or deletes one, on any firmware.
+IN_APP_CATEGORY = "inapp"
+# Seen on a live Comexio: the one-input entries of autogrow blocks (Oder, Und) were listed with ids of
+# their own after the in-app blocks and later gone again, on unchanged firmware. That Comexio creates
+# them when a plan needs one is inferred from that, so only this one form counts as such a variant.
+VARIANT_INPUTS = 1
+DROPPED_LOGGED_BLOCKS = 10  # how many dropped blocks one log line names
 
 
 def _module_group(fub_modules: dict[str, Any], type_id: str) -> dict[str, Any]:
@@ -184,6 +194,99 @@ def _extract_calendar_functions(fub_modules: dict[str, Any]) -> dict[str, dict[s
     }
 
 
+KIND_IN_APP = "in-app"
+KIND_VARIANT = "variant"
+KIND_FIRMWARE = "firmware"
+
+
+def _is_in_app(entry: dict[str, Any]) -> bool:
+    categories = entry.get("categories")
+    return isinstance(categories, list | tuple) and IN_APP_CATEGORY in categories
+
+
+def _block_kind(entry: dict[str, Any], families: set[str | None]) -> str:
+    """in-app (user-built), variant (the VARIANT_INPUTS entry of an autogrow block whose name is
+    still listed, see there) or firmware.
+    """
+    if _is_in_app(entry):
+        return KIND_IN_APP
+    can_grow = (_try_int(entry.get("autogrow")) or 0) > 0
+    if can_grow and _try_int(entry.get("n_in")) == VARIANT_INPUTS and entry.get("name") in families:
+        return KIND_VARIANT
+    return KIND_FIRMWARE
+
+
+def _families(catalog: dict[str, Any]) -> set[str | None]:
+    return {entry.get("name") for entry in catalog.values()}
+
+
+def _dropped_blocks(old_base: dict[str, Any], new_base: dict[str, Any]) -> list[dict[str, Any]]:
+    """The entries of the cached catalog that the new one lacks.
+
+    Compared by key, not by id: ids shift when blocks are added or removed, so the id of a kept
+    block can differ and a deleted block's id can be taken by another. A key two entries share is
+    kept as often as the new catalog has it; the entries left over are the dropped ones, the
+    in-app and variant entries matched first, so a doubtful case counts against the firmware blocks.
+    """
+    families = _families(new_base)
+    left = Counter(catalog_entry_key(entry) for entry in new_base.values())
+    dropped: list[dict[str, Any]] = []
+    for entry in sorted(old_base.values(), key=lambda block: _block_kind(block, families) == KIND_FIRMWARE):
+        key = catalog_entry_key(entry)
+        if left[key] > 0:
+            left[key] -= 1
+        else:
+            dropped.append(entry)
+    return dropped
+
+
+def _skipped_block_keys(fub_modules: dict[str, Any], fub_base_i18n: dict[str, Any]) -> set[str]:
+    """Keys of the blocks Comexio lists in $FubModules["5"] that _extract_fub_base_catalog left out.
+
+    Those have a Name but no text in FubBaseI18N: still there, only unreadable this time.
+    """
+    return {
+        fub_base_key(entry)
+        for entry in _module_group(fub_modules, "5").values()
+        if (name := entry.get("Name")) and fub_base_i18n.get(name) is None
+    }
+
+
+def _describe_dropped(dropped: list[dict[str, Any]], skipped_keys: set[str], new_base: dict[str, Any]) -> str:
+    """What a shorter catalog lacks, for the log: counts by kind and the keys, the ones that keep
+    the guard up (firmware, or still listed without text) first.
+    """
+    families = _families(new_base)
+    kinds = Counter(_block_kind(entry, families) for entry in dropped)
+    unreadable = sum(catalog_entry_key(entry) in skipped_keys for entry in dropped)
+    ordered = sorted(
+        (_block_kind(entry, families) != KIND_FIRMWARE and catalog_entry_key(entry) not in skipped_keys, key)
+        for entry in dropped
+        if (key := str(catalog_entry_key(entry)))
+    )
+    keys = ", ".join(key for _harmless, key in ordered[:DROPPED_LOGGED_BLOCKS])
+    if (more := len(ordered) - DROPPED_LOGGED_BLOCKS) > 0:
+        keys = f"{keys} and {more} more"
+    return (
+        f"{kinds[KIND_FIRMWARE]} firmware, {kinds[KIND_IN_APP]} in-app, {kinds[KIND_VARIANT]} variant, "
+        f"of these {unreadable} still listed without text: {keys}"
+    )
+
+
+def _only_on_demand(dropped: list[dict[str, Any]], skipped_keys: set[str], new_base: dict[str, Any]) -> bool:
+    """True when something is dropped and all of it is a block Comexio builds or removes on demand.
+
+    That is a user-built block or a generated variant of an autogrow block whose family is still
+    listed (see _block_kind). A dropped block whose key the extraction merely skipped (see
+    _skipped_block_keys) was not removed: that is a partial read, and it stays guarded.
+    """
+    families = _families(new_base)
+    return bool(dropped) and all(
+        _block_kind(entry, families) != KIND_FIRMWARE and catalog_entry_key(entry) not in skipped_keys
+        for entry in dropped
+    )
+
+
 class FunctionPlanCatalogManager:
     """Cache the Comexio element/block-type catalog, refreshed opportunistically each poll."""
 
@@ -259,15 +362,21 @@ class FunctionPlanCatalogManager:
         old_base: dict[str, Any],
         comexio_version: str | None,
         old_version: str | None,
+        skipped_keys: set[str],
     ) -> bool:
         """Return True if a suspicious element-count drop should block this update.
 
-        Shrink guard for fub_types/fub_base only: within the same firmware, a catalog
-        only grows, so a drop in count more likely means a partial/logged-out page
+        Shrink guard for fub_types/fub_base only: within the same firmware, the firmware's
+        own catalog only grows, so a drop in count more likely means a partial/logged-out page
         scrape than a genuine removal — UNLESS the version stamp itself changed, which
         means a real firmware update was detected and may legitimately have removed or
-        consolidated block types. time_modules is user configuration (like Markers) and
-        legitimately shrinks when the user deletes a timer — no guard for it.
+        consolidated block types. The user's own in-app blocks and the generated variants of autogrow
+        blocks come and go on a running firmware: a fubBase that lost only those
+        (`_dropped_blocks`, `_only_on_demand`; a block Comexio still lists but whose text was missing
+        does not count) is a removal, not a partial scrape, and passes — otherwise one deleted block
+        would leave the catalog unverified until the count reached its old height again.
+        time_modules is user configuration (like Markers) and legitimately shrinks when the user
+        deletes a timer — no guard for it.
         A missing baseline (no stored old_version — catalog persisted before
         version-stamping existed, or first-ever save) or a missing current reading
         (comexio_version is None — transient scrape failure, see api.py's version
@@ -278,6 +387,7 @@ class FunctionPlanCatalogManager:
         version_changed = comexio_version is None or old_version is None or comexio_version != old_version
         shrank_types = bool(old_types) and len(fub_types) < len(old_types)
         shrank_base = bool(old_base) and len(fub_base) < len(old_base)
+        dropped = _dropped_blocks(old_base, fub_base) if shrank_base and not version_changed else []
         if version_changed and (shrank_types or shrank_base):
             # Debug trail for post-upgrade catalog changes: the guard below only blocks
             # this shrink when the version stamp is unchanged, so record the accepted
@@ -301,12 +411,24 @@ class FunctionPlanCatalogManager:
                 len(old_types),
             )
             return True
-        if shrank_base and not version_changed:
+        if _only_on_demand(dropped, skipped_keys, fub_base):
+            # Said once per shrink (the shorter catalog becomes the baseline), at INFO: this is the one
+            # place a catalog with fewer blocks passes unquestioned, so the blocks must be traceable.
+            _LOGGER.info(
+                "[%s] Function Plan catalog: blocks gone from Comexio, shorter catalog accepted (fubBase %d -> %d; %s)",
+                self._server_id,
+                len(old_base),
+                len(fub_base),
+                _describe_dropped(dropped, skipped_keys, fub_base),
+            )
+        elif shrank_base and not version_changed:
             self._log_shrink_warning(
-                "[%s] Function Plan catalog: new fubBase count (%d) < cached (%d) — keeping previous catalog",
+                "[%s] Function Plan catalog: new fubBase count (%d) < cached (%d) — keeping previous catalog "
+                "(missing: %s)",
                 self._server_id,
                 len(fub_base),
                 len(old_base),
+                _describe_dropped(dropped, skipped_keys, fub_base),
             )
             return True
         return False
@@ -393,7 +515,10 @@ class FunctionPlanCatalogManager:
         old_calendar_functions: dict[str, Any] = self._data.get("calendar_functions", {})
         old_version = self._data.get("comexio_version")
 
-        if self._shrink_guard_blocks_update(fub_types, fub_base, old_types, old_base, comexio_version, old_version):
+        skipped_keys = _skipped_block_keys(fub_modules, fub_base_i18n)
+        if self._shrink_guard_blocks_update(
+            fub_types, fub_base, old_types, old_base, comexio_version, old_version, skipped_keys
+        ):
             return
         # Past the shrink-guard check — reset the throttle so a genuine future episode
         # is reported at WARNING again instead of staying silently downgraded to DEBUG.
