@@ -551,7 +551,8 @@ def test_a_lost_firmware_block_is_still_guarded_with_an_in_app_one(
     verified, kept = asyncio.run(run())
 
     assert verified == {}
-    assert set(kept["fub_base"]) == _stored_ids() == {"5", "23", "140", "141"}
+    assert set(kept["fub_base"]) == {"5", "23", "140", "141"}
+    assert _stored_ids() == {"5", "23", "140", "141"}
     assert kept["fetched_at"] == _at(1).isoformat()  # nothing was written for the rejected list
     assert [record.levelno for record in caplog.records if "keeping previous catalog" in record.message] == [
         logging.WARNING
@@ -641,9 +642,44 @@ def test_the_guard_warning_names_what_is_missing(
 
     warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "(missing: 1 firmware, 1 in-app, 0 variant, of these 1 still listed without text: " in warnings[0]
+    assert "(missing: 1 firmware, 1 in-app, 0 variant, of these 1 still listed but unreadable: " in warnings[0]
     assert f"{APP_B}/d/d" in warnings[0]
     assert "not/d/d" in warnings[0]
+
+
+def test_an_in_app_block_listed_without_its_name_is_no_deletion(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The entry is still there under its id, only without a Name: a partial read, not a deleted block."""
+    raw = _raw_config_with_apps({"140": APP_A, "141": APP_B})
+    del raw["FubModules"]["5"]["141"]["Name"]
+
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync(), (await catalog_manager.async_get_catalog())
+
+    verified, kept = asyncio.run(run())
+
+    assert verified == {}
+    assert set(kept["fub_base"]) == {"5", "23", "140", "141"}
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert f"of these 1 still listed but unreadable: {APP_B}/d/d" in warnings[0]
+
+
+def test_a_nameless_entry_the_cache_never_held_does_not_hold_a_deletion_back(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    raw = _raw_config_with_apps({"140": APP_A})
+    raw["FubModules"]["5"]["999"] = {"Id": 999}
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "23", "140"}
 
 
 def test_a_skipped_key_keeps_a_dropped_in_app_block_guarded() -> None:
@@ -681,7 +717,7 @@ def test_generated_variants_that_vanish_keep_the_catalog_verified(
     accepted = [record for record in caplog.records if "gone from Comexio" in record.message]
     assert [record.levelno for record in accepted] == [logging.INFO]
     assert "(fubBase 3 -> 2; 0 firmware, 0 in-app, 1 variant, of these 0 " in accepted[0].getMessage()
-    assert accepted[0].getMessage().endswith("without text: or/d/d)")
+    assert accepted[0].getMessage().endswith("but unreadable: or/d/d)")
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
@@ -730,7 +766,7 @@ def test_a_variant_gone_together_with_a_firmware_block_is_still_guarded(
     warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert "(missing: 1 firmware, 0 in-app, 1 variant, " in warnings[0]
-    assert warnings[0].endswith("without text: not/d/d, or/d/d)")  # the blocking key first
+    assert warnings[0].endswith("but unreadable: not/d/d, or/d/d)")  # the blocking key first
 
 
 def test_the_log_names_the_blocking_keys_first_and_says_how_many_more() -> None:
@@ -739,7 +775,9 @@ def test_the_log_names_the_blocking_keys_first_and_says_how_many_more() -> None:
 
     text = catalog_module._describe_dropped([*apps, firmware], set(), {})
 
-    assert text.startswith("1 firmware, 12 in-app, 0 variant, of these 0 still listed without text: zz/d/d, app00/d/d")
+    assert text.startswith(
+        "1 firmware, 12 in-app, 0 variant, of these 0 still listed but unreadable: zz/d/d, app00/d/d"
+    )
     assert text.endswith("app08/d/d and 3 more")
 
 
@@ -756,7 +794,7 @@ def test_the_log_names_a_skipped_block_before_the_deleted_ones() -> None:
 
     text = catalog_module._describe_dropped(apps, {"app2/d/d"}, {})
 
-    assert text.endswith("of these 1 still listed without text: app2/d/d, app0/d/d, app1/d/d")
+    assert text.endswith("of these 1 still listed but unreadable: app2/d/d, app0/d/d, app1/d/d")
 
 
 def _grow(key: str, n_in: int | str, autogrow: int | str = 16) -> dict[str, Any]:
@@ -787,6 +825,12 @@ def _entry(key: str | None, *categories: str) -> dict[str, Any]:
             id="one key, firmware and app: a doubt counts against the firmware",
         ),
         pytest.param({"1": _entry("a", "calc")}, {"1": _entry("c", "inapp")}, False, id="replaced, not deleted"),
+        pytest.param(
+            {"1": _entry("a", "calc"), "2": _entry("b", "inapp")},
+            {"2": _entry("a", "calc")},
+            True,
+            id="the kept firmware block took the deleted app block's id: told by key",
+        ),
         pytest.param(
             {"1": _entry("a", "calc"), "2": _entry("b", "calc"), "3": _entry("c", "inapp")},
             {"1": _entry("a", "calc"), "9": _entry("d", "inapp")},

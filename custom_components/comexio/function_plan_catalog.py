@@ -240,21 +240,28 @@ def _dropped_blocks(old_base: dict[str, Any], new_base: dict[str, Any]) -> list[
     return dropped
 
 
-def _skipped_block_keys(fub_modules: dict[str, Any], fub_base_i18n: dict[str, Any]) -> set[str]:
-    """Keys of the blocks Comexio lists in $FubModules["5"] that _extract_fub_base_catalog left out.
+def _skipped_block_keys(
+    fub_modules: dict[str, Any], fub_base_i18n: dict[str, Any], old_base: dict[str, Any]
+) -> set[str | None]:
+    """Keys of the blocks Comexio still lists in $FubModules["5"] that _extract_fub_base_catalog left out.
 
-    Those have a Name but no text in FubBaseI18N: still there, only unreadable this time.
+    A listed entry without a text in FubBaseI18N is told by its own key. One without a Name has no
+    key; where the cached catalog has a block under that id, it counts as that block. Both are still
+    there, only unreadable this time.
     """
-    return {
-        fub_base_key(entry)
-        for entry in _module_group(fub_modules, "5").values()
-        if (name := entry.get("Name")) and fub_base_i18n.get(name) is None
-    }
+    skipped: set[str | None] = set()
+    for ref_id, entry in _module_group(fub_modules, "5").items():
+        if not (name := entry.get("Name")):
+            if cached := old_base.get(ref_id):
+                skipped.add(catalog_entry_key(cached))
+        elif fub_base_i18n.get(name) is None:
+            skipped.add(fub_base_key(entry))
+    return skipped
 
 
-def _describe_dropped(dropped: list[dict[str, Any]], skipped_keys: set[str], new_base: dict[str, Any]) -> str:
+def _describe_dropped(dropped: list[dict[str, Any]], skipped_keys: set[str | None], new_base: dict[str, Any]) -> str:
     """What a shorter catalog lacks, for the log: counts by kind and the keys, the ones that keep
-    the guard up (firmware, or still listed without text) first.
+    the guard up (firmware, or still listed but unreadable) first.
     """
     families = _families(new_base)
     kinds = Counter(_block_kind(entry, families) for entry in dropped)
@@ -269,11 +276,11 @@ def _describe_dropped(dropped: list[dict[str, Any]], skipped_keys: set[str], new
         keys = f"{keys} and {more} more"
     return (
         f"{kinds[KIND_FIRMWARE]} firmware, {kinds[KIND_IN_APP]} in-app, {kinds[KIND_VARIANT]} variant, "
-        f"of these {unreadable} still listed without text: {keys}"
+        f"of these {unreadable} still listed but unreadable: {keys}"
     )
 
 
-def _only_on_demand(dropped: list[dict[str, Any]], skipped_keys: set[str], new_base: dict[str, Any]) -> bool:
+def _only_on_demand(dropped: list[dict[str, Any]], skipped_keys: set[str | None], new_base: dict[str, Any]) -> bool:
     """True when something is dropped and all of it is a block Comexio builds or removes on demand.
 
     That is a user-built block or a generated variant of an autogrow block whose family is still
@@ -362,7 +369,7 @@ class FunctionPlanCatalogManager:
         old_base: dict[str, Any],
         comexio_version: str | None,
         old_version: str | None,
-        skipped_keys: set[str],
+        skipped_keys: set[str | None],
     ) -> bool:
         """Return True if a suspicious element-count drop should block this update.
 
@@ -372,8 +379,8 @@ class FunctionPlanCatalogManager:
         means a real firmware update was detected and may legitimately have removed or
         consolidated block types. The user's own in-app blocks and the generated variants of autogrow
         blocks come and go on a running firmware: a fubBase that lost only those
-        (`_dropped_blocks`, `_only_on_demand`; a block Comexio still lists but whose text was missing
-        does not count) is a removal, not a partial scrape, and passes — otherwise one deleted block
+        (`_dropped_blocks`, `_only_on_demand`; a block Comexio still lists but whose name or text was
+        missing does not count) is a removal, not a partial scrape, and passes — otherwise one deleted block
         would leave the catalog unverified until the count reached its old height again.
         time_modules is user configuration (like Markers) and legitimately shrinks when the user
         deletes a timer — no guard for it.
@@ -515,7 +522,7 @@ class FunctionPlanCatalogManager:
         old_calendar_functions: dict[str, Any] = self._data.get("calendar_functions", {})
         old_version = self._data.get("comexio_version")
 
-        skipped_keys = _skipped_block_keys(fub_modules, fub_base_i18n)
+        skipped_keys = _skipped_block_keys(fub_modules, fub_base_i18n, old_base)
         if self._shrink_guard_blocks_update(
             fub_types, fub_base, old_types, old_base, comexio_version, old_version, skipped_keys
         ):
