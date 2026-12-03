@@ -1118,7 +1118,10 @@ def _after_deleting_a(catalog_manager: FunctionPlanCatalogManager) -> dict[str, 
         await _update(catalog_manager, _raw_config_with_apps({"140": APP_B}), 2)  # A deleted, B moved up to 140
         return catalog_manager.fub_base_sync()
 
-    return asyncio.run(run())
+    verified = asyncio.run(run())
+    # An empty catalog (the shrink refused) would read every block as missing too: the shorter one must be in.
+    assert {entry["name"] for entry in verified.values()} == {"or", "not", APP_B}
+    return verified
 
 
 def test_a_backup_of_a_deleted_in_app_block_reads_as_missing_after_the_shrink(
