@@ -515,7 +515,8 @@ def test_a_re_login_meeting_another_certificate_names_the_certificate_change(
     reading = asyncio.run(comexio_api.get_system_info())
     assert reading == SystemInfoReading(None, None, SYSTEM_INFO_CERTIFICATE_CHANGED, SYSTEM_INFO_CERTIFICATE_CHANGED)
     hook.assert_called_once_with(OTHER)
-    assert client.get_system_info.await_count == client.get_uptime.await_count == 1
+    assert client.get_system_info.await_count == 1
+    assert client.get_uptime.await_count == 1
 
 
 def test_a_system_info_re_login_meeting_a_pin_replaced_meanwhile_raises_no_repair(
