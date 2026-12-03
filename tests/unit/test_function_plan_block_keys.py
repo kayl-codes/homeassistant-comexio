@@ -921,6 +921,40 @@ def test_the_packaged_reference_knows_the_cached_keys_and_is_loaded_once(monkeyp
     assert hass.async_add_executor_job.await_count == 1
 
 
+def test_a_poll_waiting_for_the_reference_reads_the_cached_catalog_only_afterwards(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Poll one waits for the reference list; poll two accepts a deleted block meanwhile.
+
+    Poll one must go on with poll two's catalog; with the one it had read before waiting it would
+    take the same deletion for a new one and write it again.
+    """
+    caplog.set_level(logging.INFO, logger=CATALOG_LOGGER)
+    FakeStore.saved = {}
+    monkeypatch.setattr(catalog_module, "Store", FakeStore)
+    monkeypatch.setattr(catalog_module, "load_reference_catalogs", _synthetic_reference)
+    seed = FunctionPlanCatalogManager(_executor_hass(), SERVER_ID)
+    after_deletion = _raw_config_with_apps({"140": APP_A})
+    waiting: list[bool] = []
+
+    async def load(job: Any, *args: Any) -> Any:
+        if not waiting:
+            waiting.append(True)
+            await _update(manager, after_deletion, 3)  # poll two, while poll one waits
+        return job(*args)
+
+    manager = FunctionPlanCatalogManager(MagicMock(async_add_executor_job=AsyncMock(side_effect=load)), SERVER_ID)
+
+    async def run() -> None:
+        await _update(seed, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(manager, after_deletion, 2)  # poll one
+
+    asyncio.run(run())
+
+    assert len([record for record in caplog.records if "gone from Comexio" in record.message]) == 1
+    assert FakeStore.saved[CATALOG_KEY]["fetched_at"] == _at(3).isoformat()  # poll one wrote nothing after poll two
+
+
 def test_a_listed_block_shaped_like_a_variant_is_firmware() -> None:
     old = {"1": _grow("o/d/d", 1), "2": _grow("o/dd/d", 2)}
     new = {"2": _grow("o/dd/d", 2)}

@@ -570,7 +570,10 @@ class FunctionPlanCatalogManager:
         time_modules = _extract_time_modules(fub_modules)
         calendar_functions = _extract_calendar_functions(fub_modules)
 
+        # Every await comes before the cached catalog is read: a poll that waits here for the reference
+        # list (the first one) must not go on with a catalog another poll replaced meanwhile.
         await self._async_ensure_loaded()
+        reference_keys = await self._async_reference_keys()
         old_types: dict[str, Any] = self._data.get("fub_types", {})
         old_base: dict[str, Any] = self._data.get("fub_base", {})
         old_time_modules: dict[str, Any] = self._data.get("time_modules", {})
@@ -578,7 +581,6 @@ class FunctionPlanCatalogManager:
         old_version = self._data.get("comexio_version")
 
         skipped_keys = _skipped_block_keys(fub_modules, fub_base_i18n, old_base)
-        reference_keys = await self._async_reference_keys()
         if self._shrink_guard_blocks_update(
             fub_types, fub_base, old_types, old_base, comexio_version, old_version, skipped_keys, reference_keys
         ):
