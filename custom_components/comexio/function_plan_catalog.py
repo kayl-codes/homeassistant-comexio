@@ -39,7 +39,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, one_line
 from .function_plan_block_keys import NO_FUB_BASE, block_ids_changed, catalog_entry_key
 
 _LOGGER = logging.getLogger(__name__)
@@ -289,13 +289,14 @@ def _describe_dropped(
             key,
         )
         for entry in dropped
-        if (key := str(catalog_entry_key(entry)))
+        if (key := one_line(catalog_entry_key(entry)))
     )
     keys = ", ".join(key for _harmless, key in ordered[:DROPPED_LOGGED_BLOCKS])
     if (more := len(ordered) - DROPPED_LOGGED_BLOCKS) > 0:
         keys = f"{keys} and {more} more"
     return (
-        f"{kinds[KIND_FIRMWARE]} firmware, {kinds[KIND_IN_APP]} in-app, {kinds[KIND_VARIANT]} variant, "
+        f"{kinds[KIND_FIRMWARE]} {KIND_FIRMWARE}, {kinds[KIND_IN_APP]} {KIND_IN_APP}, "
+        f"{kinds[KIND_VARIANT]} {KIND_VARIANT}, "
         f"of these {unreadable} still listed but unreadable: {keys}"
     )
 

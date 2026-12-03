@@ -955,6 +955,15 @@ def test_the_log_names_the_blocking_keys_first_and_says_how_many_more() -> None:
     assert text == f"{counts}: zz/d/d, {_keys(apps[:9])} and 3 more"  # ten keys, the firmware one first
 
 
+def test_a_key_with_control_characters_stays_on_one_log_line() -> None:
+    forged = {"key": "app\nWARNING forged line\x00/d/d", "categories": ["inapp"]}
+
+    text = catalog_module._describe_dropped([forged], set(), {}, frozenset())
+
+    assert "\n" not in text
+    assert text.endswith("unreadable: app WARNING forged line /d/d")
+
+
 def test_the_log_adds_no_remainder_when_all_keys_fit() -> None:
     apps = _app_entries(10)
 
