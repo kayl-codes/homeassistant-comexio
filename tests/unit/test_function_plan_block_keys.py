@@ -515,7 +515,11 @@ def test_deleting_an_in_app_block_keeps_the_catalog_verified(
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
-def test_an_in_app_block_is_told_by_its_key_when_the_ids_shift(catalog_manager: FunctionPlanCatalogManager) -> None:
+def test_an_in_app_block_is_told_by_its_key_when_the_ids_shift(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=CATALOG_LOGGER)
+
     async def run() -> dict[str, Any]:
         await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
         await _update(catalog_manager, _raw_config_with_apps({"140": APP_B}), 2)  # A deleted, B moved up
@@ -524,6 +528,9 @@ def test_an_in_app_block_is_told_by_its_key_when_the_ids_shift(catalog_manager: 
     fub_base = asyncio.run(run())
 
     assert {ref_id: entry["name"] for ref_id, entry in fub_base.items()} == {"5": "or", "23": "not", "140": APP_B}
+    accepted = [record.getMessage() for record in caplog.records if "gone from Comexio" in record.message]
+    assert len(accepted) == 1
+    assert accepted[0].endswith(f"but unreadable: {APP_A}/d/d)")  # by id it would be B, whose id 141 is gone
 
 
 def test_a_shorter_list_with_a_new_in_app_block_is_a_deletion_too(catalog_manager: FunctionPlanCatalogManager) -> None:
@@ -769,32 +776,39 @@ def test_a_variant_gone_together_with_a_firmware_block_is_still_guarded(
     assert warnings[0].endswith("but unreadable: not/d/d, or/d/d)")  # the blocking key first
 
 
+def _app_entries(count: int) -> list[dict[str, Any]]:
+    return [{"key": f"app{i:02d}/d/d", "categories": ["inapp"]} for i in range(count)]
+
+
+def _keys(entries: list[dict[str, Any]]) -> str:
+    return ", ".join(entry["key"] for entry in entries)
+
+
 def test_the_log_names_the_blocking_keys_first_and_says_how_many_more() -> None:
-    apps = [{"key": f"app{i:02d}/d/d", "categories": ["inapp"]} for i in range(12)]
+    apps = _app_entries(12)
     firmware = {"key": "zz/d/d", "categories": ["calc"]}
 
     text = catalog_module._describe_dropped([*apps, firmware], set(), {})
 
-    assert text.startswith(
-        "1 firmware, 12 in-app, 0 variant, of these 0 still listed but unreadable: zz/d/d, app00/d/d"
-    )
-    assert text.endswith("app08/d/d and 3 more")
+    counts = "1 firmware, 12 in-app, 0 variant, of these 0 still listed but unreadable"
+    assert text == f"{counts}: zz/d/d, {_keys(apps[:9])} and 3 more"  # ten keys, the firmware one first
 
 
 def test_the_log_adds_no_remainder_when_all_keys_fit() -> None:
-    apps = [{"key": f"app{i:02d}/d/d", "categories": ["inapp"]} for i in range(10)]
+    apps = _app_entries(10)
 
     text = catalog_module._describe_dropped(apps, set(), {})
 
-    assert text.endswith("app08/d/d, app09/d/d")
+    assert text == f"0 firmware, 10 in-app, 0 variant, of these 0 still listed but unreadable: {_keys(apps)}"
 
 
 def test_the_log_names_a_skipped_block_before_the_deleted_ones() -> None:
-    apps = [{"key": f"app{i}/d/d", "categories": ["inapp"]} for i in range(3)]
+    apps = _app_entries(3)
 
-    text = catalog_module._describe_dropped(apps, {"app2/d/d"}, {})
+    text = catalog_module._describe_dropped(apps, {"app02/d/d"}, {})
 
-    assert text.endswith("of these 1 still listed but unreadable: app2/d/d, app0/d/d, app1/d/d")
+    counts = "0 firmware, 3 in-app, 0 variant, of these 1 still listed but unreadable"
+    assert text == f"{counts}: {_keys([apps[2], apps[0], apps[1]])}"
 
 
 def _grow(key: str, n_in: int | str, autogrow: int | str = 16) -> dict[str, Any]:
