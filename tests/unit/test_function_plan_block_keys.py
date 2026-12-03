@@ -12,7 +12,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 from aiocomexio import ComexioConnectionError
 from aiocomexio.function_plan import plan_hash
-from aiocomexio.reference_catalog import fub_base_key
+from aiocomexio.reference_catalog import KIND_FUB_BASE, ReferenceCatalog, fub_base_key
 import aiohttp
 import pytest
 
@@ -366,11 +366,21 @@ def _legacy_catalog() -> dict[str, Any]:
     }
 
 
+def _synthetic_reference() -> dict[str, ReferenceCatalog]:
+    """The firmware blocks of _raw_config, as aiocomexio's reference would list them, and one no catalog here has."""
+    return {KIND_FUB_BASE: ReferenceCatalog(KIND_FUB_BASE, "11.1.4", {"or/dd/d": 5, "not/d/d": 23, "xor/dd/d": 24})}
+
+
+def _executor_hass() -> MagicMock:
+    return MagicMock(async_add_executor_job=AsyncMock(side_effect=lambda job, *args: job(*args)))
+
+
 @pytest.fixture
 def catalog_manager(monkeypatch: pytest.MonkeyPatch) -> FunctionPlanCatalogManager:
     FakeStore.saved = {}
     monkeypatch.setattr(catalog_module, "Store", FakeStore)
-    return FunctionPlanCatalogManager(MagicMock(), SERVER_ID)
+    monkeypatch.setattr(catalog_module, "load_reference_catalogs", _synthetic_reference)
+    return FunctionPlanCatalogManager(_executor_hass(), SERVER_ID)
 
 
 def test_catalog_stamps_only_block_id_changes(catalog_manager: FunctionPlanCatalogManager) -> None:
@@ -449,6 +459,693 @@ def test_a_catalog_not_verified_in_the_last_poll_is_not_offered(catalog_manager:
     assert shrunk[1] is missing[1]
     assert set(verified[0][0]) == {"5", "23"}
     assert set(verified[1]) == {"5", "23"}
+
+
+APP_A = "appa_fub1"  # the names differ, so do the keys: fub_base_key is the name plus the port types
+APP_B = "appb_fub2"
+APP_C = "appc_fub3"
+CATALOG_KEY = f"{DOMAIN}_logikplan_catalog_{SERVER_ID}"
+CATALOG_LOGGER = "custom_components.comexio.function_plan_catalog"
+
+
+def _raw_config_with_apps(
+    apps: dict[str, str], types: dict[str, str] | None = None, variants: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """_raw_config plus user-built in-app blocks ({block id: name}), which Comexio lists as category inapp,
+    and extra one-input variants ({block id: "or"}) of the Oder block, which can grow.
+    """
+    raw = _raw_config({"or": "5", "not": "23"})
+    raw["FubModules"]["5"]["5"]["Autogrow"] = 16
+    for block_id, name in (variants or {}).items():
+        raw["FubModules"]["5"][block_id] = {
+            "Id": int(block_id),
+            "Name": name,
+            "Autogrow": 16,
+            "input": [{"Pos": 0, "Type": 0}],
+            "output": [{"Pos": 0, "Type": 0}],
+        }
+    for block_id, name in apps.items():
+        raw["FubModules"]["5"][block_id] = {
+            "Id": int(block_id),
+            "Name": name,
+            "categories": ["inapp"],
+            "input": [{"Pos": 0, "Type": 0}],
+            "output": [{"Pos": 0, "Type": 0}],
+        }
+        raw["FubBaseI18N"][name] = {"name": name}
+    raw["FubTypes"] = {"5": "fubBase", **(types or {})}
+    return raw
+
+
+def _without_not(raw: dict[str, Any]) -> dict[str, Any]:
+    del raw["FubModules"]["5"]["23"]  # the Nicht block is firmware: that is no deleted app block
+    return raw
+
+
+def _stored_ids() -> set[str]:
+    return set(FakeStore.saved[CATALOG_KEY]["fub_base"])
+
+
+def test_deleting_an_in_app_block_keeps_the_catalog_verified(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A user deletes a block he built: the shorter list is real, not a partial scrape."""
+    caplog.set_level(logging.DEBUG, logger=CATALOG_LOGGER)
+
+    async def run() -> tuple[tuple[str | None, str], dict[str, Any], tuple[str | None, str]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        shrunk = await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 2)
+        verified = catalog_manager.fub_base_sync()
+        # The same list again: nothing to write, still verified.
+        again = await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 3)
+        return shrunk, verified, again
+
+    shrunk, verified, again = asyncio.run(run())
+
+    assert set(verified) == {"5", "23", "140"}
+    assert _stored_ids() == {"5", "23", "140"}  # the shorter catalog is the baseline now
+    assert shrunk == (_at(2).isoformat(), _at(2).isoformat())  # B's id is gone: stamped like any id change
+    assert again == shrunk
+    assert [record.levelno for record in caplog.records if "in-app" in record.message] == [logging.INFO]
+    assert APP_B in caplog.text
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_an_in_app_block_is_told_by_its_key_when_the_ids_shift(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=CATALOG_LOGGER)
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_B}), 2)  # A deleted, B moved up
+        return catalog_manager.fub_base_sync()
+
+    fub_base = asyncio.run(run())
+
+    assert {ref_id: entry["name"] for ref_id, entry in fub_base.items()} == {"5": "or", "23": "not", "140": APP_B}
+    accepted = [record.getMessage() for record in caplog.records if "gone from Comexio" in record.message]
+    assert len(accepted) == 1
+    assert accepted[0].endswith(f"but unreadable: {APP_A}/d/d)")  # by id it would be B, whose id 141 is gone
+
+
+def test_a_shorter_list_with_a_new_in_app_block_is_a_deletion_too(catalog_manager: FunctionPlanCatalogManager) -> None:
+    """A and B deleted, C built: four in-app blocks become one, the list is shorter."""
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_C}), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert {entry["name"] for entry in asyncio.run(run()).values()} == {"or", "not", APP_C}
+
+
+def test_a_lost_firmware_block_is_still_guarded_with_an_in_app_one(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=CATALOG_LOGGER)
+    raw = _without_not(_raw_config_with_apps({"140": APP_A}))
+
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync(), (await catalog_manager.async_get_catalog())
+
+    verified, kept = asyncio.run(run())
+
+    assert verified == {}
+    assert set(kept["fub_base"]) == {"5", "23", "140", "141"}
+    assert _stored_ids() == {"5", "23", "140", "141"}
+    assert kept["fetched_at"] == _at(1).isoformat()  # nothing was written for the rejected list
+    assert [record.levelno for record in caplog.records if "keeping previous catalog" in record.message] == [
+        logging.WARNING
+    ]
+    assert not [record for record in caplog.records if "gone from Comexio" in record.message]
+
+
+def test_a_lost_block_type_stays_guarded_with_an_in_app_block_gone(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}, {"6": "fubExtra"}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 2)
+        return catalog_manager.fub_base_sync(), (await catalog_manager.async_get_catalog())
+
+    verified, kept = asyncio.run(run())
+
+    assert verified == {}
+    assert set(kept["fub_types"]) == {"5", "6"}
+    assert kept["fetched_at"] == _at(1).isoformat()
+
+
+def test_the_guard_comes_back_after_an_accepted_deletion(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Guarded, accepted, guarded: the baseline of the third list is the shorter one, and it warns again."""
+    caplog.set_level(logging.DEBUG, logger=CATALOG_LOGGER)
+
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, _without_not(_raw_config_with_apps({"140": APP_A, "141": APP_B})), 2)  # guarded
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 3)  # accepted
+        await _update(catalog_manager, _without_not(_raw_config_with_apps({"140": APP_A})), 4)  # guarded again
+        return catalog_manager.fub_base_sync(), (await catalog_manager.async_get_catalog())
+
+    verified, kept = asyncio.run(run())
+
+    assert verified == {}
+    assert set(kept["fub_base"]) == {"5", "23", "140"}  # the accepted list, not the first one
+    assert [record.levelno for record in caplog.records if "keeping previous catalog" in record.message] == [
+        logging.WARNING,
+        logging.WARNING,
+    ]
+
+
+def test_a_new_firmware_version_still_lets_a_shrink_through(catalog_manager: FunctionPlanCatalogManager) -> None:
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await catalog_manager.async_update_from_raw_config(
+            _without_not(_raw_config_with_apps({"140": APP_A})), "11.1.5"
+        )
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "140"}
+
+
+def test_an_in_app_block_still_listed_but_without_its_text_is_no_deletion(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    """The extraction skips a block without FubBaseI18N text: a partial read, not a deleted block."""
+    raw = _raw_config_with_apps({"140": APP_A, "141": APP_B})
+    del raw["FubBaseI18N"][APP_B]
+
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync(), (await catalog_manager.async_get_catalog())
+
+    verified, kept = asyncio.run(run())
+
+    assert verified == {}
+    assert set(kept["fub_base"]) == {"5", "23", "140", "141"}
+
+
+def test_the_guard_warning_names_what_is_missing(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    raw = _raw_config_with_apps({"140": APP_A, "141": APP_B})
+    del raw["FubBaseI18N"][APP_B]  # listed, but without its text: skipped by the extraction
+    del raw["FubModules"]["5"]["23"]  # a firmware block gone
+
+    async def run() -> None:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+
+    asyncio.run(run())
+
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "(missing: 1 firmware, 1 in-app, 0 variant, of these 1 still listed but unreadable: " in warnings[0]
+    assert f"{APP_B}/d/d" in warnings[0]
+    assert "not/d/d" in warnings[0]
+
+
+def test_an_in_app_block_listed_without_its_name_is_no_deletion(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The entry is still there under its id, only without a Name: a partial read, not a deleted block."""
+    raw = _raw_config_with_apps({"140": APP_A, "141": APP_B})
+    del raw["FubModules"]["5"]["141"]["Name"]
+
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync(), (await catalog_manager.async_get_catalog())
+
+    verified, kept = asyncio.run(run())
+
+    assert verified == {}
+    assert set(kept["fub_base"]) == {"5", "23", "140", "141"}
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert f"of these 1 still listed but unreadable: {APP_B}/d/d" in warnings[0]
+
+
+def test_a_nameless_entry_the_cache_never_held_does_not_hold_a_deletion_back(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    raw = _raw_config_with_apps({"140": APP_A})
+    raw["FubModules"]["5"]["999"] = {"Id": 999}
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "23", "140"}
+
+
+def test_a_skipped_key_keeps_a_dropped_in_app_block_guarded() -> None:
+    dropped = [{"name": APP_B, "key": "k", "categories": ["inapp"]}]
+
+    assert catalog_module._only_on_demand(dropped, set(), {}, frozenset()) is True
+    assert catalog_module._only_on_demand(dropped, {"k"}, {}, frozenset()) is False
+
+
+def test_an_in_app_twin_that_survives_does_not_hold_the_deletion_back(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    """Two blocks of one name and layout, one deleted: the survivor, with its text, is no skipped block."""
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_A}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "23", "140"}
+
+
+def test_generated_variants_that_vanish_keep_the_catalog_verified(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Comexio lists an extra one-input Oder variant for a while and drops it again."""
+    caplog.set_level(logging.DEBUG, logger=CATALOG_LOGGER)
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({}, variants={"140": "or"}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({}), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "23"}
+    accepted = [record for record in caplog.records if "gone from Comexio" in record.message]
+    assert [record.levelno for record in accepted] == [logging.INFO]
+    assert "(fubBase 3 -> 2; 0 firmware, 0 in-app, 1 variant, of these 0 " in accepted[0].getMessage()
+    assert accepted[0].getMessage().endswith("but unreadable: or/d/d)")
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_a_variant_goes_but_a_whole_family_going_is_still_guarded(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    """The Oder entries vanish altogether (the variant's family is not listed any more): no deletion."""
+    raw = _raw_config_with_apps({})
+    del raw["FubModules"]["5"]["5"]
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({}, variants={"140": "or"}), 1)
+        await _update(catalog_manager, raw, 2)
+        return catalog_manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+
+
+def test_a_block_that_cannot_grow_is_no_variant(catalog_manager: FunctionPlanCatalogManager) -> None:
+    """Nicht has no autogrow: a lost second Nicht entry is a lost firmware block."""
+    raw = _raw_config_with_apps({})
+    raw["FubModules"]["5"]["24"] = {
+        "Id": 24,
+        "Name": "not",
+        "input": [{"Pos": 0, "Type": 1}],
+        "output": [{"Pos": 0, "Type": 1}],
+    }
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, raw, 1)
+        await _update(catalog_manager, _raw_config_with_apps({}), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+
+
+def test_a_variant_gone_together_with_a_firmware_block_is_still_guarded(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({}, variants={"140": "or"}), 1)
+        await _update(catalog_manager, _without_not(_raw_config_with_apps({})), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "(missing: 1 firmware, 0 in-app, 1 variant, " in warnings[0]
+    assert warnings[0].endswith("but unreadable: not/d/d, or/d/d)")  # the blocking key first
+
+
+def _swapped_not_for_an_app() -> dict[str, Any]:
+    """The Nicht block gone and an in-app block more: as many blocks as _raw_config_with_apps({"140": APP_A})."""
+    return _without_not(_raw_config_with_apps({"140": APP_A, "141": APP_B}))
+
+
+@pytest.mark.parametrize(
+    ("apps", "counts"),
+    [
+        pytest.param({"140": APP_A, "141": APP_B}, "3 blocks, cached 3", id="as long as before"),
+        pytest.param({"140": APP_A, "141": APP_B, "142": APP_C}, "4 blocks, cached 3", id="longer than before"),
+    ],
+)
+def test_a_listed_block_swapped_for_others_is_guarded(
+    catalog_manager: FunctionPlanCatalogManager,
+    caplog: pytest.LogCaptureFixture,
+    apps: dict[str, str],
+    counts: str,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=CATALOG_LOGGER)
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 1)
+        await _update(catalog_manager, _without_not(_raw_config_with_apps(apps)), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+    assert _stored_ids() == {"5", "23", "140"}
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert f"new fubBase ({counts}) lacks blocks" in warnings[0]
+    assert "backups get no block keys" in warnings[0]
+    assert warnings[0].endswith(
+        "(missing: 1 firmware, 0 in-app, 0 variant, of these 0 still listed but unreadable: not/d/d)"
+    )
+
+
+def test_one_listed_block_among_unlisted_losses_is_enough(catalog_manager: FunctionPlanCatalogManager) -> None:
+    """A is deleted and B and C are built, so the list grows; Nicht going with it still blocks."""
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 1)
+        await _update(catalog_manager, _without_not(_raw_config_with_apps({"141": APP_B, "142": APP_C})), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+    assert _stored_ids() == {"5", "23", "140"}
+
+
+def test_a_listed_one_input_block_is_not_taken_for_a_variant(
+    catalog_manager: FunctionPlanCatalogManager, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Shaped like a variant, but the reference lists it: losing it blocks a shorter list, named first."""
+    caplog.set_level(logging.DEBUG, logger=CATALOG_LOGGER)
+    listed = {KIND_FUB_BASE: ReferenceCatalog(KIND_FUB_BASE, "11.1.4", {"or/d/d": 140})}
+    monkeypatch.setattr(catalog_module, "load_reference_catalogs", lambda: listed)
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"141": APP_A}, variants={"140": "or"}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({}), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+    assert not [record for record in caplog.records if "gone from Comexio" in record.message]
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "(missing: 1 firmware, 1 in-app, 0 variant, " in warnings[0]
+    assert warnings[0].endswith(f"but unreadable: or/d/d, {APP_A}/d/d)")
+
+
+def test_a_swap_of_unlisted_blocks_passes_without_a_word(
+    catalog_manager: FunctionPlanCatalogManager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One in-app block deleted, another built: as long as before, and the reference lists neither."""
+    caplog.set_level(logging.INFO, logger=CATALOG_LOGGER)
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_B}), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert {entry["name"] for entry in asyncio.run(run()).values()} == {"or", "not", APP_B}
+    assert not [record for record in caplog.records if record.name == CATALOG_LOGGER]
+
+
+def test_a_new_firmware_version_lets_a_swap_of_a_listed_block_through(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 1)
+        await catalog_manager.async_update_from_raw_config(_swapped_not_for_an_app(), "11.1.5")
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "140", "141"}
+
+
+def test_without_a_usable_reference_the_count_alone_guards(
+    catalog_manager: FunctionPlanCatalogManager, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    loader = MagicMock(return_value={})
+    monkeypatch.setattr(catalog_module, "load_reference_catalogs", loader)
+
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A}), 1)
+        await _update(catalog_manager, _swapped_not_for_an_app(), 2)
+        return catalog_manager.fub_base_sync()
+
+    assert set(asyncio.run(run())) == {"5", "140", "141"}
+    loader.assert_called_once_with()
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "no usable reference list of firmware blocks" in warnings[0]
+
+
+def test_the_packaged_reference_knows_the_cached_keys_and_is_loaded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With aiocomexio's own file: its keys and the cached catalog's are the same kind of key."""
+    FakeStore.saved = {}
+    monkeypatch.setattr(catalog_module, "Store", FakeStore)
+    hass = _executor_hass()
+    manager = FunctionPlanCatalogManager(hass, SERVER_ID)
+
+    async def run() -> dict[str, Any]:
+        await _update(manager, _raw_config_with_apps({"140": APP_A}), 1)
+        await _update(manager, _swapped_not_for_an_app(), 2)
+        return manager.fub_base_sync()
+
+    assert asyncio.run(run()) == {}
+    assert hass.async_add_executor_job.await_count == 1
+
+
+def test_a_poll_waiting_for_the_reference_reads_the_cached_catalog_only_afterwards(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Poll one waits for the reference list; poll two accepts a deleted block meanwhile.
+
+    Poll one must go on with poll two's catalog; with the one it had read before waiting it would
+    take the same deletion for a new one and write it again.
+    """
+    caplog.set_level(logging.INFO, logger=CATALOG_LOGGER)
+    FakeStore.saved = {}
+    monkeypatch.setattr(catalog_module, "Store", FakeStore)
+    monkeypatch.setattr(catalog_module, "load_reference_catalogs", _synthetic_reference)
+    seed = FunctionPlanCatalogManager(_executor_hass(), SERVER_ID)
+    after_deletion = _raw_config_with_apps({"140": APP_A})
+    waiting: list[bool] = []
+
+    async def load(job: Any, *args: Any) -> Any:
+        if not waiting:
+            waiting.append(True)
+            await _update(manager, after_deletion, 3)  # poll two, while poll one waits
+        return job(*args)
+
+    manager = FunctionPlanCatalogManager(MagicMock(async_add_executor_job=AsyncMock(side_effect=load)), SERVER_ID)
+
+    async def run() -> None:
+        await _update(seed, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(manager, after_deletion, 2)  # poll one
+
+    asyncio.run(run())
+
+    assert len([record for record in caplog.records if "gone from Comexio" in record.message]) == 1
+    assert FakeStore.saved[CATALOG_KEY]["fetched_at"] == _at(3).isoformat()  # poll one wrote nothing after poll two
+
+
+def test_a_listed_block_shaped_like_a_variant_is_firmware() -> None:
+    old = {"1": _grow("o/d/d", 1), "2": _grow("o/dd/d", 2)}
+    new = {"2": _grow("o/dd/d", 2)}
+    listed = frozenset({"o/d/d"})
+
+    dropped = catalog_module._dropped_blocks(old, new, listed)
+
+    assert catalog_module._only_on_demand(dropped, set(), new, listed) is False
+    assert catalog_module._describe_dropped(dropped, set(), new, listed).startswith("1 firmware, 0 in-app, 0 variant")
+
+
+def test_an_in_app_block_is_never_a_listed_one() -> None:
+    assert catalog_module._is_reference_block(_entry("a", "inapp"), frozenset({"a"})) is False
+    assert catalog_module._is_reference_block(_entry("a", "calc"), frozenset({"a"})) is True
+
+
+def _app_entries(count: int) -> list[dict[str, Any]]:
+    return [{"key": f"app{i:02d}/d/d", "categories": ["inapp"]} for i in range(count)]
+
+
+def _keys(entries: list[dict[str, Any]]) -> str:
+    return ", ".join(entry["key"] for entry in entries)
+
+
+def test_the_log_names_the_blocking_keys_first_and_says_how_many_more() -> None:
+    apps = _app_entries(12)
+    firmware = {"key": "zz/d/d", "categories": ["calc"]}
+
+    text = catalog_module._describe_dropped([*apps, firmware], set(), {}, frozenset())
+
+    counts = "1 firmware, 12 in-app, 0 variant, of these 0 still listed but unreadable"
+    assert text == f"{counts}: zz/d/d, {_keys(apps[:9])} and 3 more"  # ten keys, the firmware one first
+
+
+def test_a_key_with_control_characters_stays_on_one_log_line() -> None:
+    forged = {"key": "app\nWARNING forged line\x00/d/d", "categories": ["inapp"]}
+
+    text = catalog_module._describe_dropped([forged], set(), {}, frozenset())
+
+    assert "\n" not in text
+    assert text.endswith("unreadable: app WARNING forged line /d/d")
+
+
+def test_the_log_adds_no_remainder_when_all_keys_fit() -> None:
+    apps = _app_entries(10)
+
+    text = catalog_module._describe_dropped(apps, set(), {}, frozenset())
+
+    assert text == f"0 firmware, 10 in-app, 0 variant, of these 0 still listed but unreadable: {_keys(apps)}"
+
+
+def test_the_log_names_a_skipped_block_before_the_deleted_ones() -> None:
+    apps = _app_entries(3)
+
+    text = catalog_module._describe_dropped(apps, {"app02/d/d"}, {}, frozenset())
+
+    counts = "0 firmware, 3 in-app, 0 variant, of these 1 still listed but unreadable"
+    assert text == f"{counts}: {_keys([apps[2], apps[0], apps[1]])}"
+
+
+def _grow(key: str, n_in: int | str, autogrow: int | str = 16) -> dict[str, Any]:
+    """A cached entry of a block that can grow; its name is the key's first part."""
+    return {"key": key, "name": key.split("/")[0], "autogrow": autogrow, "n_in": n_in, "categories": ["basic"]}
+
+
+def _entry(key: str | None, *categories: str) -> dict[str, Any]:
+    return {"key": key, "categories": list(categories)}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        pytest.param({"1": _entry("a", "calc"), "2": _entry("b", "inapp")}, {"1": _entry("a", "calc")}, True, id="app"),
+        pytest.param({"1": _entry("a", "calc"), "2": _entry("b", "inapp")}, {}, False, id="firmware too"),
+        pytest.param({"1": _entry("a", "calc")}, {"9": _entry("a", "calc")}, False, id="nothing gone, ids moved"),
+        pytest.param(
+            {"1": _entry("a", "calc"), "2": _entry("a", "calc")}, {"1": _entry("a", "calc")}, False, id="firmware twin"
+        ),
+        pytest.param(
+            {"1": _entry("b", "inapp"), "2": _entry("b", "inapp")}, {"7": _entry("b", "inapp")}, True, id="app twin"
+        ),
+        pytest.param(
+            {"1": _entry("a", "calc"), "2": _entry("a", "inapp")},
+            {"1": _entry("a", "calc")},
+            False,
+            id="one key, firmware and app: a doubt counts against the firmware",
+        ),
+        pytest.param({"1": _entry("a", "calc")}, {"1": _entry("c", "inapp")}, False, id="replaced, not deleted"),
+        pytest.param(
+            {"1": _entry("a", "calc"), "2": _entry("b", "inapp")},
+            {"2": _entry("a", "calc")},
+            True,
+            id="the kept firmware block took the deleted app block's id: told by key",
+        ),
+        pytest.param(
+            {"1": _entry("a", "calc"), "2": _entry("b", "calc"), "3": _entry("c", "inapp")},
+            {"1": _entry("a", "calc"), "9": _entry("d", "inapp")},
+            False,
+            id="firmware replaced by an app block, list shorter",
+        ),
+        pytest.param({"1": _entry(None, "calc")}, {}, False, id="firmware block without a key"),
+        pytest.param({"1": _entry("a")}, {}, False, id="no category at all"),
+        pytest.param(
+            {"1": _grow("o/dd/d", 2), "2": _grow("o/d/d", 1)},
+            {"1": _grow("o/dd/d", 2)},
+            True,
+            id="a one-input variant, its family still listed",
+        ),
+        pytest.param(
+            {"1": _grow("o/dd/d", 2), "2": _grow("o/ddd/d", 3)},
+            {"2": _grow("o/ddd/d", 3)},
+            False,
+            id="the two-input block itself lost: firmware, though it can grow",
+        ),
+        pytest.param(
+            {"1": _grow("o/d/d", 1)},
+            {"1": {"key": "x/d/d", "name": "x"}, "2": {"key": "y/d/d", "name": "y"}},
+            False,
+            id="a variant whose family is gone",
+        ),
+        pytest.param(
+            {"1": _grow("n/d/d", 1, autogrow="0"), "2": _grow("n/dd/d", 2, autogrow="0")},
+            {"2": _grow("n/dd/d", 2, autogrow="0")},
+            False,
+            id="cannot grow, as a string: firmware",
+        ),
+        pytest.param(
+            {"1": _grow("o/d/d", "1", autogrow="16"), "2": _grow("o/dd/d", "2", autogrow="16")},
+            {"2": _grow("o/dd/d", "2", autogrow="16")},
+            True,
+            id="numbers as strings",
+        ),
+        pytest.param({"1": {"key": "a", "categories": "inapp"}}, {}, False, id="categories not a list"),
+        pytest.param(
+            {"1": {"name": "x", "in_types": [0], "out_types": [0], "categories": ["inapp"]}},
+            {},
+            True,
+            id="entry cached before keys existed, still told as in-app",
+        ),
+    ],
+)
+def test_only_on_demand_blocks_dropped(old: dict[str, Any], new: dict[str, Any], expected: bool) -> None:
+    dropped = catalog_module._dropped_blocks(old, new, frozenset())
+
+    assert catalog_module._only_on_demand(dropped, set(), new, frozenset()) is expected
+
+
+def _backup_of(block_id: int, key: str) -> dict[str, Any]:
+    element = {"id": 1, "fub_id": 1, "name": "", "position_x": 0, "position_y": 0}
+    return {
+        "elements": {"1": {**element, "reference": {"type": 5, "ref_id": block_id}}},
+        "connections": {},
+        SNAPSHOT_KEYS: {str(block_id): key},
+        SNAPSHOT_KEYS_SOURCE: SOURCE_CAPTURED,
+    }
+
+
+def _after_deleting_a(catalog_manager: FunctionPlanCatalogManager) -> dict[str, Any]:
+    async def run() -> dict[str, Any]:
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_A, "141": APP_B}), 1)
+        await _update(catalog_manager, _raw_config_with_apps({"140": APP_B}), 2)  # A deleted, B moved up to 140
+        return catalog_manager.fub_base_sync()
+
+    verified = asyncio.run(run())
+    # An empty catalog (the shrink refused) would read every block as missing too: the shorter one must be in.
+    assert {entry["name"] for entry in verified.values()} == {"or", "not", APP_B}
+    return verified
+
+
+def test_a_backup_of_a_deleted_in_app_block_reads_as_missing_after_the_shrink(
+    catalog_manager: FunctionPlanCatalogManager,
+) -> None:
+    """The user's case: build a block, back up, delete the block. The restore dialog has to see it gone.
+
+    A sat at 140 and B has taken its id: only the key tells the two apart.
+    """
+    key_a = fub_base_key(_raw_config_with_apps({"140": APP_A})["FubModules"]["5"]["140"])
+
+    resolved = resolve_block_ids(_backup_of(140, key_a), _after_deleting_a(catalog_manager))
+
+    assert [block["reason"] for block in resolved[UNRESOLVED_BLOCKS]] == [REASON_MISSING]
+    assert block_check(resolved)["status"] == CHECK_UNRESOLVED
+
+
+def test_a_backup_of_a_kept_in_app_block_follows_it_to_its_new_id(catalog_manager: FunctionPlanCatalogManager) -> None:
+    key_b = fub_base_key(_raw_config_with_apps({"141": APP_B})["FubModules"]["5"]["141"])
+
+    resolved = resolve_block_ids(_backup_of(141, key_b), _after_deleting_a(catalog_manager))
+
+    assert resolved[UNRESOLVED_BLOCKS] == []
+    assert resolved["elements"]["1"]["reference"]["ref_id"] == 140
 
 
 # ---------------------------------------------------------------------------
