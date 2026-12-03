@@ -50,8 +50,10 @@ def test_temperature_marker_accepts_negative_values(name: str) -> None:
     assert number.device_class == NumberDeviceClass.TEMPERATURE
     assert number.native_unit_of_measurement == UnitOfTemperature.CELSIUS
     assert number.native_step == 0.1
-    assert number.native_min_value == MARKER_TEMPERATURE_MIN_VALUE == -273.0
-    assert number.native_max_value == MARKER_TEMPERATURE_MAX_VALUE == 10_000.0
+    assert number.native_min_value == -273.0
+    assert MARKER_TEMPERATURE_MIN_VALUE == -273.0
+    assert number.native_max_value == 10_000.0
+    assert MARKER_TEMPERATURE_MAX_VALUE == 10_000.0
 
 
 @pytest.mark.parametrize(

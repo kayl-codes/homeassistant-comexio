@@ -154,7 +154,8 @@ def test_shifted_block_ids_are_translated(snapshot: dict[str, Any]) -> None:
     assert (_ref_id(resolved, "4"), _ref_id(resolved, "7")) == (6, 24)
     assert resolved[UNRESOLVED_BLOCKS] == []
     # A restore verifies against the translated plan, not the stored ids.
-    assert resolved["hash"] == plan_hash(resolved) != stored["hash"]
+    assert resolved["hash"] == plan_hash(resolved)
+    assert resolved["hash"] != stored["hash"]
     assert snapshot == stored  # the stored backup is never rewritten
 
 
@@ -450,9 +451,14 @@ def test_a_catalog_not_verified_in_the_last_poll_is_not_offered(catalog_manager:
 
     before, verified, shrunk, missing = asyncio.run(run())
 
-    assert before == shrunk == missing == (({}, None), {})
-    assert before[1] is shrunk[1] is missing[1]  # one stable object: the selector's memo keeps hitting
-    assert set(verified[0][0]) == set(verified[1]) == {"5", "23"}
+    assert before == (({}, None), {})
+    assert shrunk == (({}, None), {})
+    assert missing == (({}, None), {})
+    # One stable object: the selector's memo keeps hitting.
+    assert before[1] is shrunk[1]
+    assert shrunk[1] is missing[1]
+    assert set(verified[0][0]) == {"5", "23"}
+    assert set(verified[1]) == {"5", "23"}
 
 
 APP_A = "appa_fub1"  # the names differ, so do the keys: fub_base_key is the name plus the port types
