@@ -257,6 +257,9 @@
       "cancel_sync": {
         "name": "Annuler la synchronisation WebIO"
       },
+      "refresh_values": {
+        "name": "Mettre à jour les valeurs"
+      },
       "fw_check": {
         "name": "Vérifier le firmware maintenant"
       },

@@ -257,6 +257,9 @@
       "cancel_sync": {
         "name": "WebIO Sync Cancel"
       },
+      "refresh_values": {
+        "name": "Werte aktualisieren"
+      },
       "fw_check": {
         "name": "Firmware jetzt prüfen"
       },

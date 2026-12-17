@@ -86,6 +86,7 @@ from .const import (
     uninstall_cleanup_pending_notification_id,
     unreadable_plan_keys,
 )
+from .coordinator import mark_full_setup
 from .function_plan_backup import PlanBackupsNotMovedError, is_orphaned_identity
 from .orphaned_backups import ISSUE_ORPHANED_PLAN_BACKUPS, repair_placeholders
 from .plan_watchdog import ISSUE_FUNCTION_PLAN_STOPPED, ISSUE_FUNCTION_PLAN_VANISHED, vanished_plan_restorable
@@ -652,9 +653,11 @@ class ComexioRepairFlow(RepairsFlow):
             or coordinator._restore_lock.locked()
             or coordinator.plan_edits_running
             or coordinator.unloading
+            or coordinator.first_poll_pending
         ):
             _LOGGER.info(
-                "[%s] Repair action %s refused: a sync, range check, function plan restore or edit or unload runs",
+                "[%s] Repair action %s refused: a sync, range check, function plan restore or edit, unload or first "
+                "poll runs",
                 server_id,
                 action,
             )
@@ -1267,6 +1270,7 @@ class ComexioRepairFlow(RepairsFlow):
         try:
             # The caller holds _sync_lock, which comes first in the lock order (restores_held_off).
             async with coordinator.restores_held_off():
+                mark_full_setup(self.hass, entry.entry_id)
                 reloaded = await self.hass.config_entries.async_reload(entry.entry_id)
         except Exception:
             _LOGGER.exception(

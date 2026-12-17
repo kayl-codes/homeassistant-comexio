@@ -20,6 +20,7 @@ import voluptuous as vol
 from ..const import (
     CERTIFICATE_CHANGED_MSG,
     DOMAIN,
+    FIRST_POLL_RUNNING_MSG,
     FUNCTION_PLAN_LAYOUT_Y_START as _LAYOUT_Y_START,
     FUNCTION_PLAN_LAYOUT_Y_STEP as _LAYOUT_Y_STEP,
     LOGIN_ERROR_CERTIFICATE,
@@ -296,8 +297,8 @@ def _parse_snapshot_field(raw: str) -> tuple[int, str, int, str | None] | None:
 
 
 def refuse_while_plans_busy(hass: HomeAssistant, coordinator: ComexioCoordinator, error_title: str) -> bool:
-    """Whether a restore, a sync / range check / uninstall cleanup / reload (they hold _sync_lock) or
-    another plan edit (see coordinator.plan_edit) runs.
+    """Whether a restore, a sync / range check / uninstall cleanup / reload (they hold _sync_lock),
+    the first poll after the start or another plan edit (see coordinator.plan_edit) runs.
 
     Then notify and return True: the caller must not edit a plan. All of them rewrite function
     plans, and a reload closes the API session.
@@ -305,6 +306,8 @@ def refuse_while_plans_busy(hass: HomeAssistant, coordinator: ComexioCoordinator
     # Sync first: a reload holds _restore_lock too (restores_held_off), and is no restore.
     if coordinator._sync_lock.locked() or coordinator.in_sync or coordinator.unloading:
         msg = SYNC_RUNNING_MSG
+    elif coordinator.first_poll_pending:
+        msg = FIRST_POLL_RUNNING_MSG
     elif coordinator._restore_lock.locked():
         msg = RESTORE_RUNNING_MSG
     elif coordinator.plan_edits_running:
@@ -312,9 +315,10 @@ def refuse_while_plans_busy(hass: HomeAssistant, coordinator: ComexioCoordinator
     else:
         return False
     _LOGGER.warning(
-        "[%s] %s not started — a restore, sync, cleanup, reload or another function plan edit is running",
+        "[%s] %s not started: %s",
         coordinator.server_id,
         error_title,
+        msg,
     )
     persistent_notification.async_create(hass, msg, title=error_title)
     return True

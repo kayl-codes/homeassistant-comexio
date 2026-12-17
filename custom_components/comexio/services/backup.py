@@ -28,6 +28,7 @@ from ..api import plan_format_settable
 from ..const import (
     CONF_FUNCTION_PLAN_BACKUP_RETENTION_MONTHS,
     DEFAULT_FUNCTION_PLAN_BACKUP_RETENTION_MONTHS,
+    FIRST_POLL_RUNNING_MSG,
     FUNCTION_PLAN_MANAGED_PLAN_COMMENT,
     ICON_ERROR,
     ICON_INACTIVE,
@@ -1915,6 +1916,12 @@ async def _handle_function_plan_restore(hass: HomeAssistant, call: ServiceCall):
     if ctx is None:
         return
     coordinator, api, _unused_fub_id = ctx
+
+    if coordinator.first_poll_pending:
+        # The plan list is not read yet (async_run_first_poll).
+        _LOGGER.warning("Function Plan Restore not started: Comexio is still being read after the start")
+        persistent_notification.async_create(hass, FIRST_POLL_RUNNING_MSG, title=_TITLE_RESTORE_ERR)
+        return
 
     # A sync, an uninstall cleanup and a plan edit write into function plans too, and a reload closes
     # the API session: none may overlap a restore (they refuse to start while one runs, see

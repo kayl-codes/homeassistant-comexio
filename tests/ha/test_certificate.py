@@ -63,7 +63,7 @@ from custom_components.comexio.const import (
     QUICKBUS_IO_DATA_KEY,
     SETUP_UNREACHABLE_ENTRIES,
 )
-from custom_components.comexio.coordinator import ComexioCoordinator, saved_config_store
+from custom_components.comexio.coordinator import ComexioCoordinator, mark_full_setup, saved_config_store
 from custom_components.comexio.repairs import ComexioRepairFlow
 from tests.common import load_json_fixture
 
@@ -1573,6 +1573,7 @@ async def test_a_first_poll_outage_does_not_set_up_from_the_saved_config(
     await _setup_then_unload_with_an_orphan(hass, pinned_entry)
     api_returns["get_raw_config"] = ComexioConnectionError("down")
     api_returns["fetch_replaced_fingerprint"] = None
+    mark_full_setup(hass, pinned_entry.entry_id)  # a reload by the user would poll in the background
 
     await hass.config_entries.async_setup(pinned_entry.entry_id)
     await hass.async_block_till_done()

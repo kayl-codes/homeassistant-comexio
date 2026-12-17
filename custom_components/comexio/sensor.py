@@ -637,7 +637,7 @@ class ComexioPlanChangedSensor(ComexioFunctionPlanEntityMixin, CoordinatorEntity
     @property
     def native_value(self) -> int | None:
         # A setup from the saved config (#250) checks no plan backups: unknown, not 0.
-        if self.coordinator.started_from_saved_config:
+        if self.coordinator.awaiting_poll:
             return None
         return len(self.coordinator.last_changed_plans)
 
@@ -1081,7 +1081,7 @@ class ComexioFunctionPlanCountSensor(
     @property
     def native_value(self) -> int | None:
         # A setup from the saved config (#250) has read no plan list: unknown, not 0.
-        if self.coordinator.started_from_saved_config:
+        if self.coordinator.awaiting_poll:
             return None
         return len(self.coordinator.api.fub_data)
 

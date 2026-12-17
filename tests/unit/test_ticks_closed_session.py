@@ -389,9 +389,12 @@ def test_the_run_state_fetch_still_counts_an_outage_while_the_session_is_open(co
 
 
 def _fake_refresh_coordinator(api: ComexioAPI, run: AsyncMock, data: object) -> Any:
-    return SimpleNamespace(
+    fake = SimpleNamespace(
         api=api, server_id=SERVER_ID, data=data, _polls_open=0, _poll_overlap=False, _async_run_update=run
     )
+    fake._values_refresh_lock = asyncio.Lock()
+    fake._async_wait_for_values_refresh = functools.partial(ComexioCoordinator._async_wait_for_values_refresh, fake)
+    return fake
 
 
 @pytest.mark.parametrize("close", CLOSERS, ids=HOW_THE_SESSION_GOES)

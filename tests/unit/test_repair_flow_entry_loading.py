@@ -33,6 +33,7 @@ def _coordinator(in_sync: bool = False, **busy: Any) -> SimpleNamespace:
         _restore_lock=busy.get("restore_lock", MagicMock(locked=MagicMock(return_value=False))),
         plan_edits_running=busy.get("plan_edits_running", False),
         unloading=busy.get("unloading", False),
+        first_poll_pending=False,
     )
 
 

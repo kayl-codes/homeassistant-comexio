@@ -18,6 +18,7 @@ from custom_components.comexio import (
     _async_connect,
     _dispatch_push,
     _onewire_entity_uids,
+    _Start,
     api as api_module,
     coordinator as coordinator_module,
 )
@@ -431,9 +432,9 @@ def test_the_saved_onewire_sensors_and_their_webhooks_come_before_the_login_and_
     api.login = AsyncMock(side_effect=lambda: calls.append("login") or True)
 
     with patch("custom_components.comexio.async_clear_certificate_changed"):
-        from_saved_config = asyncio.run(_async_connect(MagicMock(), MagicMock(), api, coordinator))
+        start = asyncio.run(_async_connect(MagicMock(), MagicMock(), api, coordinator))
 
-    assert from_saved_config is False
+    assert start is _Start.POLLED
     assert calls == ["seed", "webhooks", "login", "refresh"]
 
 
