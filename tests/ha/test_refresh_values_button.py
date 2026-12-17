@@ -203,3 +203,129 @@ async def test_a_poll_waits_for_a_read_that_is_under_way(
     await hass.async_block_till_done()
 
     assert api.get_raw_config.await_count == polls + 1  # it ran after the read
+
+
+async def test_a_lapsed_admin_session_is_logged_in_again_and_the_read_repeated(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.login.reset_mock()
+    api.get_live_states.reset_mock()
+    api.get_live_states.side_effect = [(None, None), ({"1": "0"}, {})]
+
+    await _press(hass)
+
+    api.login.assert_awaited_once()
+    assert api.get_live_states.await_count == 2
+    assert hass.states.get(MARKER_SWITCH).state == "off"
+
+
+async def test_no_second_read_when_the_login_does_not_work_either(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.get_live_states.reset_mock()
+    api.get_live_states.return_value = (None, None)
+    api.login.return_value = False
+
+    with pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_FAILED_MSG)):
+        await _press(hass)
+
+    api.get_live_states.assert_awaited_once()
+
+
+async def test_what_comexio_did_answer_is_applied_when_the_rest_failed(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.get_live_states.return_value = ({"1": "0"}, {})  # the markers answer ...
+    api.get_io_live_states.return_value = None  # ... the IOs do not
+
+    with pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_FAILED_MSG)):
+        await _press(hass)
+
+    assert hass.states.get(MARKER_SWITCH).state == "off"
+
+
+async def test_a_push_during_the_read_wins_over_its_older_answer(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns, marker_value="0")
+    api = mock_comexio_api[-1]
+
+    async def _read_while_pushed(*_args: object) -> tuple[dict, dict]:
+        coordinator.update_marker("1", "1")  # Comexio pushes "on" while it answers with the older "off"
+        return {"1": "0"}, {}
+
+    api.get_live_states.side_effect = _read_while_pushed
+    await _press(hass)
+
+    assert hass.states.get(MARKER_SWITCH).state == "on"
+
+
+@pytest.mark.logged_exception
+async def test_an_unexpected_error_ends_available_with_an_entry_in_the_activity_log(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    await _loaded(hass, mock_config_entry, api_returns)
+    mock_comexio_api[-1].get_live_states.side_effect = RuntimeError("secret detail")
+    entries: list[dict] = []
+    hass.bus.async_listen(LOGBOOK_ENTRY_EVENT, lambda event: entries.append(dict(event.data)))
+
+    with pytest.raises(HomeAssistantError, match="RuntimeError") as raised:
+        await _press(hass)
+    await hass.async_block_till_done()
+
+    assert "secret detail" not in str(raised.value)  # the class only, never the error text
+    assert hass.states.get(BUTTON).state != STATE_UNAVAILABLE
+    assert [entry["message"] for entry in entries] == ["Update values failed: RuntimeError"]
+
+
+async def test_nothing_is_read_while_the_setup_runs_from_the_saved_config_only(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.get_live_states.reset_mock()
+    coordinator.started_from_saved_config = True  # another certificate than the pinned one (#250)
+
+    with pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_BLOCKED_MSG)):
+        await _press(hass)
+
+    api.get_live_states.assert_not_awaited()
+
+
+async def test_the_values_can_be_read_while_the_first_full_poll_is_still_to_come(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns)
+    mock_comexio_api[-1].get_live_states.return_value = ({"1": "0"}, {})
+    coordinator.first_poll_pending = True  # the second stage has not started its poll yet
+
+    await _press(hass)
+
+    assert hass.states.get(MARKER_SWITCH).state == "off"

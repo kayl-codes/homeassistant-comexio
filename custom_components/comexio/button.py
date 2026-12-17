@@ -3693,6 +3693,10 @@ class ComexioRefreshValuesButton(ComexioStableEntityIdMixin, CoordinatorEntity[C
         except HomeAssistantError as err:
             self._log_to_activity(f"Update values failed: {err}")
             raise
+        except Exception as err:
+            # Not a message of ours (a transport error, a session closed by an unload): HA shows it as "unknown".
+            self._log_to_activity(f"Update values failed: {type(err).__name__}")
+            raise HomeAssistantError(f"Updating the values failed ({type(err).__name__}); see the log") from err
         finally:
             self._reading = False
             self.async_write_ha_state()

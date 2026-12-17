@@ -1244,7 +1244,10 @@ VALUES_REFRESH_BLOCKED_MSG = (
 # The event Home Assistant's logbook.log service fires; the logbook shows it as an entry of the entity (no import of
 # the logbook component needed).
 LOGBOOK_ENTRY_EVENT = "logbook_entry"
-VALUES_REFRESH_FAILED_MSG = "Comexio gave no values; the last known ones stay. See the log for the cause."
+VALUES_REFRESH_FAILED_MSG = (
+    "Comexio gave no values for some or all of them; what it did answer is applied, the rest keeps its last value. "
+    "See the log for the cause."
+)
 # ComexioAPI.last_login_error when the server could not be reached or answered garbage.
 LOGIN_ERROR_CONNECTION = "connection"
 # ComexioAPI.last_login_error when the server presented another certificate than the pinned one.

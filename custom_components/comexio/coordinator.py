@@ -6102,19 +6102,28 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_start_from_saved_states(self) -> bool:
         """First stage of a start with Home Assistant: the saved config plus one read of the live values.
 
-        The full poll follows in the background (async_run_first_poll). False when nothing usable was saved or
-        Comexio answered with another certificate: the setup then runs the first refresh before anything else.
+        The full poll follows in the background (async_run_first_poll). False when nothing usable was saved, the
+        live values could not be read (Comexio gave none for the markers, KNX objects or IOs, or answered with another
+        certificate): the setup then runs the first refresh before anything else, as without a saved config.
         """
         started = time.monotonic()
         if (loaded := await self._async_load_saved_data()) is None:
             return False
         stored, data = loaded
         try:
-            await self._async_apply_saved_live_states(data)
+            answered = await self._async_apply_saved_live_states(data)
         except (_PollMetAnotherCertificate, KeyError, TypeError, ValueError) as err:
             _LOGGER.warning(
                 "[%s] No live values for the saved config (%r); reading Comexio in full", self.server_id, err
             )
+            self.offline_extensions = None
+            return False
+        if not answered:
+            # Entities that are available but unknown would hide an unreachable Comexio; the polled start reports it.
+            _LOGGER.warning(
+                "[%s] Comexio gave no live values for the saved config; reading Comexio in full", self.server_id
+            )
+            self.offline_extensions = None
             return False
         self._publish_saved_data(stored, data)
         self.first_poll_pending = True
@@ -6164,23 +6173,31 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         The count of each kind that is shown. Raises HomeAssistantError when nothing can be read now
         (VALUES_REFRESH_BLOCKED_MSG, also while another press is reading) or Comexio gave no values
-        (VALUES_REFRESH_FAILED_MSG; the entities keep their last values then).
+        (VALUES_REFRESH_FAILED_MSG; what Comexio did answer is applied, the rest keeps its last value).
         """
         if not self.data or self._values_refresh_blocked() or self._values_refresh_lock.locked():
             raise HomeAssistantError(VALUES_REFRESH_BLOCKED_MSG)
         async with self._values_refresh_lock:
+            # A poll that waited for the lock starts as soon as it is free: look again before reading beside it.
+            if self._values_refresh_blocked():
+                raise HomeAssistantError(VALUES_REFRESH_BLOCKED_MSG)
             # R1: a push during the reads below wins over their (older) answer.
             self._webhook_updated_markers.clear()
             self._webhook_updated_io_ids.clear()
             self._webhook_updated_knx_ids.clear()
             try:
                 answered = await self._async_apply_saved_live_states(self.data, keep_known=True)
+                if not answered and await self.api.login():
+                    # The live read does not log in, and the last poll may be long ago: a lapsed admin session
+                    # (login() leaves a working one alone) is the likeliest cause, so read once more.
+                    answered = await self._async_apply_saved_live_states(self.data, keep_known=True)
             except _PollMetAnotherCertificate as err:
                 raise HomeAssistantError(str(err)) from err
-            if not answered:
-                raise HomeAssistantError(VALUES_REFRESH_FAILED_MSG)
+            # Also after a half answer: what was read is in the data already and goes to the entities.
             self._async_publish_pushed_value()
             self.schedule_plan_preview_refresh()
+            if not answered:
+                raise HomeAssistantError(VALUES_REFRESH_FAILED_MSG)
             return {
                 "markers": len(self.data["markers"]),
                 "knx": len(self.data["knx"]),
@@ -6193,11 +6210,21 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         False when the entry unloads or Comexio refused the credentials (HA then asks for new ones).
         """
         delay = FIRST_POLL_RETRY_SEC
+        failures = 0
         while self.first_poll_pending and not self.unloading:
             await self.async_refresh()
             if not self.first_poll_pending or isinstance(self.last_exception, ConfigEntryAuthFailed):
                 break
-            _LOGGER.debug("[%s] The first poll is tried again in %s s", self.server_id, delay)
+            failures += 1
+            # One warning per streak: the entities show the saved config meanwhile and the gates only say "later".
+            _LOGGER.log(
+                logging.WARNING if failures == 1 else logging.DEBUG,
+                "[%s] The first poll failed (%s), attempt %d; tried again in %s s",
+                self.server_id,
+                type(self.last_exception).__name__ if self.last_exception else "no data read",
+                failures,
+                delay,
+            )
             await asyncio.sleep(delay)
             delay = min(delay * 2, FIRST_POLL_RETRY_MAX_SEC)
         return not self.first_poll_pending
@@ -6586,7 +6613,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         states.
         """
         security = self.api.webhook_security
-        if security is None or not self.data or self.unloading or self.first_poll_pending:
+        if security is None or not self.data or self.unloading:
+            return WEBHOOK_MIGRATION_SKIPPED
+        if self._first_poll_blocks("the webhook migration"):
             return WEBHOOK_MIGRATION_SKIPPED
         if not await self._async_resolve_webhook_target_for_nightly_run():
             return WEBHOOK_MIGRATION_SKIPPED
@@ -6692,10 +6721,16 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ", ".join(one_line(name) for name in stuck[:WEBHOOK_STUCK_LISTED]),
             )
 
+    def _first_poll_blocks(self, what: str) -> bool:
+        """Whether the first full poll is still pending, which `what` waits for (said in the log)."""
+        if self.first_poll_pending:
+            _LOGGER.info("[%s] The first poll has not finished: skipping %s", self.server_id, what)
+        return self.first_poll_pending
+
     def _range_check_blocked(self) -> bool:
         """The entry unloads, the first poll is pending, or a sync or a function plan restore runs (the latter
         logged): no resolve, no write."""
-        if self.unloading or self.first_poll_pending:
+        if self.unloading or self._first_poll_blocks("the Web-IO range check"):
             return True
         if self._sync_lock.locked() or self._restore_lock.locked():
             _LOGGER.warning(
@@ -6730,7 +6765,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         lock command by command).
         """
         security = self.api.webhook_security
-        if security is None or not self.data or self.unloading or self.first_poll_pending:
+        if security is None or not self.data or self.unloading:
+            return WEBHOOK_MIGRATION_SKIPPED
+        if self._first_poll_blocks("the webhook migration"):
             return WEBHOOK_MIGRATION_SKIPPED
         if self._webhook_migration_cannot_start():
             return WEBHOOK_MIGRATION_SKIPPED

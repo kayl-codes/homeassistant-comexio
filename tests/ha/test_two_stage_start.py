@@ -3,9 +3,10 @@
 import asyncio
 from collections.abc import Generator
 import copy
+import logging
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiocomexio import ComexioConnectionError
 from homeassistant.config_entries import ConfigEntryState
@@ -14,18 +15,23 @@ from homeassistant.helpers import entity_registry as er
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.comexio import coordinator as coordinator_module
+from custom_components.comexio import _first_poll_may_wait, coordinator as coordinator_module
 from custom_components.comexio.api import ComexioAPI
 from custom_components.comexio.button import ComexioSyncButton
 from custom_components.comexio.const import (
     CONF_HOST,
+    CONF_KNX_PRERELEASE_CLEANUP_PENDING,
     DOMAIN,
     FIRST_POLL_RUNNING_MSG,
     FULL_SETUP_ENTRIES,
     UNLOADED_ENTRY_HOSTS,
+    WEBHOOK_MIGRATION_SKIPPED,
 )
 from custom_components.comexio.coordinator import ComexioCoordinator, mark_full_setup
+from custom_components.comexio.repairs import ComexioRepairFlow
+from custom_components.comexio.sensor import ComexioFunctionPlanCountSensor, ComexioPlanChangedSensor
 from custom_components.comexio.services._context import refuse_while_plans_busy
+from custom_components.comexio.services.misc import _upload_class_under_sync_lock
 from tests.ha.conftest import SERVER_ID
 
 MARKER_SWITCH = f"switch.{SERVER_ID}_m1"
@@ -322,3 +328,207 @@ async def test_a_start_without_a_saved_config_polls_up_front(
 
     assert not coordinator.first_poll_pending
     mock_comexio_api[-1].get_raw_config.assert_awaited_once()
+
+
+async def test_the_cleanup_after_the_first_poll_keeps_the_active_entities(
+    hass: HomeAssistant, saved_entry: MockConfigEntry, first_poll_gate: asyncio.Event
+) -> None:
+    registry = er.async_get(hass)
+    await _setup(hass, saved_entry)
+    assert registry.async_get(MARKER_SWITCH) is not None
+
+    await _finish(hass, first_poll_gate)
+
+    assert registry.async_get(MARKER_SWITCH) is not None
+    assert hass.states.get(MARKER_SWITCH) is not None
+
+
+async def test_a_config_changed_since_it_was_saved_runs_neither_checks_nor_renames_of_the_first_setup(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict[str, Any],
+    first_poll_gate: asyncio.Event,
+) -> None:
+    config = copy.deepcopy(api_returns["get_raw_config"])
+    config["FubModules"]["2"]["8"] = {"Id": 8, "Name": "Neu", "Type": 1}
+    api_returns["get_raw_config"] = config
+    calls = SimpleNamespace(renames=0)
+
+    async def renames(_coordinator: ComexioCoordinator) -> list[dict[str, Any]]:
+        calls.renames += 1
+        return []
+
+    with patch.object(ComexioCoordinator, "async_detect_and_migrate_extension_renames", renames):
+        first = await _setup(hass, saved_entry)
+        await _finish(hass, first_poll_gate)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    # One poll of the first setup, one up front of the second (a new client).
+    assert first.api.get_raw_config.await_count == 1
+    assert mock_comexio_api[-1].get_raw_config.await_count == 1
+    assert mock_comexio_api[-1] is not first.api
+    assert hass.data[DOMAIN][saved_entry.entry_id] is not first
+    assert calls.renames == 1  # the second, polled setup's own; the first setup's second stage ran none
+
+
+@pytest.mark.logged_exception
+async def test_a_failing_rename_step_still_starts_the_checks_but_skips_the_cleanup(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    first_poll_gate: asyncio.Event,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "switch",
+        DOMAIN,
+        f"comexio_{SERVER_ID}_m999",
+        config_entry=saved_entry,
+        suggested_object_id=f"{SERVER_ID}_m999",
+    )
+    calls = SimpleNamespace(checks=0)
+
+    def checks(*_args: Any) -> None:
+        calls.checks += 1
+
+    async def failing_renames(_coordinator: ComexioCoordinator) -> list[dict[str, Any]]:
+        raise RuntimeError("rename migration broke")
+
+    with (
+        patch("custom_components.comexio._start_comexio_checks", checks),
+        patch.object(ComexioCoordinator, "async_detect_and_migrate_extension_renames", failing_renames),
+    ):
+        await _setup(hass, saved_entry)
+        await _finish(hass, first_poll_gate)
+
+    assert calls.checks == 1
+    # Without its renames the entities of a renamed extension are not migrated: the cleanup would take them for orphans.
+    assert registry.async_get(ORPHANED_MARKER) is not None
+    assert saved_entry.state is ConfigEntryState.LOADED
+    assert "Following the extension renames after the first poll failed" in caplog.text
+
+
+@pytest.mark.parametrize("fetch", ["markers", "ios"])
+async def test_a_first_stage_without_live_values_polls_up_front(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    fetch: str,
+) -> None:
+    api_returns["get_live_states" if fetch == "markers" else "get_io_live_states"] = (
+        (None, None) if fetch == "markers" else None
+    )
+
+    coordinator = await _setup(hass, saved_entry)
+
+    assert not coordinator.first_poll_pending
+    mock_comexio_api[-1].get_raw_config.assert_awaited_once()
+    assert "gave no live values for the saved config" in caplog.text
+
+
+@pytest.mark.logged_exception
+async def test_a_refused_login_ends_the_second_stage_and_asks_for_new_credentials(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    first_poll_gate: asyncio.Event,
+) -> None:
+    coordinator = await _setup(hass, saved_entry)
+    api = mock_comexio_api[-1]
+    api.config_relogin_rejected = True
+
+    await _finish(hass, first_poll_gate)
+
+    assert api.get_raw_config.await_count == 1  # not tried again: the credentials are wrong
+    assert coordinator.first_poll_pending
+    assert any(flow["context"]["source"] == "reauth" for flow in hass.config_entries.flow.async_progress())
+
+
+async def test_the_second_stage_does_not_poll_for_an_unloading_entry(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    first_poll_gate: asyncio.Event,  # keeps the background poll from finishing before the unload
+) -> None:
+    coordinator = await _setup(hass, saved_entry)
+    api = mock_comexio_api[-1]
+    assert await hass.config_entries.async_unload(saved_entry.entry_id)
+    assert coordinator.unloading
+    assert coordinator.first_poll_pending
+    first_poll_gate.set()
+
+    assert not await coordinator.async_run_first_poll()
+
+    api.get_raw_config.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("state", "options", "expected"),
+    [
+        (CoreState.starting, {}, True),
+        (CoreState.not_running, {}, True),
+        (CoreState.starting, {CONF_KNX_PRERELEASE_CLEANUP_PENDING: True}, False),
+        (CoreState.stopping, {}, False),
+        (CoreState.running, {}, False),  # an entry that was not unloaded before in this run
+    ],
+    ids=["starting", "not-running", "knx-prerelease-cleanup", "stopping", "running-never-unloaded"],
+)
+async def test_which_setups_may_leave_the_first_poll_to_the_background(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, state: CoreState, options: dict[str, Any], expected: bool
+) -> None:
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(mock_config_entry, options=options)
+    hass.set_state(state)
+
+    assert _first_poll_may_wait(hass, mock_config_entry) is expected
+
+
+async def test_the_webhook_migration_waits_for_the_first_full_poll(
+    hass: HomeAssistant, saved_entry: MockConfigEntry, first_poll_gate: asyncio.Event, caplog: pytest.LogCaptureFixture
+) -> None:
+    coordinator = await _setup(hass, saved_entry)
+    caplog.set_level(logging.INFO, logger="custom_components.comexio")
+
+    with patch.object(coordinator, "_async_resolve_webhook_target_for_nightly_run", AsyncMock()) as resolve:
+        assert await coordinator._async_webhook_migration_tick() == WEBHOOK_MIGRATION_SKIPPED
+        assert await coordinator.async_force_webhook_migration() == WEBHOOK_MIGRATION_SKIPPED
+
+    resolve.assert_not_called()
+    assert caplog.text.count("The first poll has not finished: skipping the webhook migration") == 2
+    await _finish(hass, first_poll_gate)
+
+
+@pytest.mark.parametrize(
+    "pending",
+    [True, pytest.param(False, marks=pytest.mark.logged_exception)],  # False: the upload goes on to the patched target
+)
+async def test_the_repair_and_the_class_upload_wait_for_the_first_full_poll(
+    hass: HomeAssistant, saved_entry: MockConfigEntry, first_poll_gate: asyncio.Event, pending: bool
+) -> None:
+    coordinator = await _setup(hass, saved_entry)
+    coordinator.first_poll_pending = pending
+    flow = ComexioRepairFlow("webio_audit", None)
+    flow.hass = hass
+
+    abort = flow._sync_press_refused(saved_entry, coordinator, "full_sync")
+    with patch.object(coordinator, "async_webhook_target", AsyncMock(side_effect=RuntimeError("stop here"))) as target:
+        line = await _upload_class_under_sync_lock(coordinator, "IOSRV [M]", "M")
+
+    assert (abort is not None and abort["reason"] == "sync_blocked") is pending
+    assert ("skipped — Comexio is still being read after the start" in line) is pending
+    assert target.await_count == (0 if pending else 1)
+    coordinator.first_poll_pending = True
+    await _finish(hass, first_poll_gate)
+
+
+@pytest.mark.parametrize("sensor", [ComexioPlanChangedSensor, ComexioFunctionPlanCountSensor])
+def test_a_count_read_only_by_the_full_poll_is_unknown_until_then(sensor: type) -> None:
+    coordinator = SimpleNamespace(awaiting_poll=True, last_changed_plans=[], api=SimpleNamespace(fub_data={}))
+    entity = SimpleNamespace(coordinator=coordinator)
+
+    assert sensor.native_value.fget(entity) is None
+    coordinator.awaiting_poll = False
+    assert sensor.native_value.fget(entity) == 0

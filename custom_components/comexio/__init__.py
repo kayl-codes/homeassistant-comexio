@@ -1,5 +1,5 @@
 # Version: 0.8.1
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import timedelta
 from enum import Enum, auto
 import logging
@@ -81,7 +81,6 @@ from .const import (
 from .coordinator import (
     ComexioCoordinator,
     async_remove_legacy_plan_preview,
-    mark_full_setup,
     plan_preview_store,
     saved_config_store,
 )
@@ -537,25 +536,55 @@ async def _async_finish_setup(hass: HomeAssistant, entry: ConfigEntry, coordinat
     before = coordinator.saved_config_data
     if before is None or not await coordinator.async_run_first_poll():
         return
+    if changed := coordinator.changed_entity_sources(before):
+        # The platforms were set up from the old config: a second setup, with the poll up front this time
+        # (async_reload_entry marks it).
+        _LOGGER.info(
+            "[%s] The Comexio config changed since it was saved (%s): reloading", server_id, ", ".join(changed)
+        )
+        # Not awaited: the unload of the reload cancels this task.
+        hass.async_create_task(
+            _async_reload_after_first_poll(coordinator), f"comexio_{server_id}_reload_after_first_poll"
+        )
+        return
+    # Each step on its own: a failure of one must not keep the checks from starting or, worse, let the cleanup
+    # run against entities the rename migration did not reach (it would remove them as orphans).
+    renamed = await _async_finish_step(
+        server_id, "Following the extension renames", _async_follow_extension_renames(coordinator)
+    )
+    await _async_finish_step(server_id, "Starting the checks", _async_start_checks(hass, entry, coordinator))
+    if renamed:
+        await _async_finish_step(
+            server_id, "Cleaning up the entities", _async_cleanup_entities(hass, entry, coordinator)
+        )
+
+
+async def _async_finish_step(server_id: str, step: str, work: Awaitable[None]) -> bool:
+    """Await `work`; a failure is logged (the setup is over already: it would be a lost task) and reported."""
     try:
-        if changed := coordinator.changed_entity_sources(before):
-            # The platforms were set up from the old config: a second setup, with the poll up front this time.
-            _LOGGER.info(
-                "[%s] The Comexio config changed since it was saved (%s): reloading", server_id, ", ".join(changed)
-            )
-            mark_full_setup(hass, entry.entry_id)
-            # Not awaited: the unload of the reload cancels this task.
-            hass.async_create_task(
-                coordinator.async_reload_entry("the config changed since it was saved"),
-                f"comexio_{server_id}_reload_after_first_poll",
-            )
-            return
-        await _async_follow_extension_renames(coordinator)
-        _start_comexio_checks(hass, entry, coordinator)
-        await _async_cleanup_entities(hass, entry, coordinator)
+        await work
     except Exception:
-        # The setup is over already: without this line a failure here would only surface as a lost task.
-        _LOGGER.exception("[%s] Finishing the setup after the first poll failed; reload the integration", server_id)
+        _LOGGER.exception("[%s] %s after the first poll failed; reload the integration", server_id, step)
+        return False
+    return True
+
+
+async def _async_start_checks(hass: HomeAssistant, entry: ConfigEntry, coordinator: ComexioCoordinator) -> None:
+    """_start_comexio_checks as a coroutine, for _async_finish_step."""
+    _start_comexio_checks(hass, entry, coordinator)
+
+
+async def _async_reload_after_first_poll(coordinator: ComexioCoordinator) -> None:
+    """The reload for a config that changed since it was saved; a failure is said in the log."""
+    try:
+        reloaded = await coordinator.async_reload_entry("the config changed since it was saved")
+    except Exception:
+        _LOGGER.exception("[%s] Reloading after the first poll failed; reload the integration", coordinator.server_id)
+        return
+    if not reloaded:
+        _LOGGER.warning(
+            "[%s] Home Assistant did not reload the integration after the first poll", coordinator.server_id
+        )
 
 
 async def _async_follow_extension_renames(coordinator: ComexioCoordinator) -> None:
