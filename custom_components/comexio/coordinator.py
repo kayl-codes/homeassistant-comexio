@@ -34,6 +34,7 @@ from aiocomexio import (
     ComexioConnectionError,
     ComexioDataError,
     ComexioError,
+    fetch_release_notes,
 )
 from aiocomexio.config import clean_value
 from aiocomexio.function_plan import build_source_id_translation, plan_hash, render_plan_svg, snapshot_label_maps
@@ -42,9 +43,10 @@ from aiocomexio.webio import WEBIO_PROTOCOL_HTTPS, quickbus_command_name
 import aiohttp
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
 from homeassistant.helpers.json import json_dumps
@@ -182,6 +184,11 @@ from .const import (
     ONEWIRE_DATA_KEY,
     ONEWIRE_PENDING_VALUES_MAX,
     ONEWIRE_SAVED_CONFIG_UNREADABLE_LOG_MSG,
+    OS_UPDATE_CHECK_HOURS,
+    OS_UPDATE_CHECK_LAST_WEEKDAY,
+    OS_UPDATE_FIRST_CHECK_DELAY_SEC,
+    OS_UPDATE_RETRY_DELAY_SEC,
+    OS_UPDATE_RETRY_MAX,
     PLAN_FAILURE_AFTER_GONE_MEMBER,
     PLAN_FAILURE_NOT_RESOLVED,
     PLAN_FAILURE_OFF_CANVAS,
@@ -321,6 +328,8 @@ from .orphaned_statistics import (
     legacy_statistic_prefixes,
     stable_statistic_id_pattern,
 )
+from .os_update_hint import OsUpdateHint
+from .os_update_install import async_adopt_running_os_update
 from .plan_watchdog import (
     ACTION_RESTORE,
     ACTION_START,
@@ -1362,6 +1371,12 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.doorstation_function_plan_hint = DoorstationFunctionPlanHint(hass, self.server_id, entry.entry_id)
         # Start (monotonic) of the poll whose result the hint holds: an older poll that ends later must not undo it.
         self._doorstation_function_plan_hint_poll_start = float("-inf")
+        self.os_update_hint = OsUpdateHint(hass, self.server_id)
+        self._os_update_check_running = False
+        self._os_update_state_unknown = False  # the last check could not tell whether Comexio installs right now
+        self._os_update_retries = 0
+        self._os_update_retry: CALLBACK_TYPE | None = None
+        self._os_update_cancelled = False  # the check was cancelled: no retry may be set any more
         self.function_plan_backup = FunctionPlanBackupManager(hass, self.server_id, self.function_plan_catalog)
         # Webhook target address of this HA instance; caches the slow homeassistant.<domain> search
         # so the audit on every poll and the sync button don't repeat it.
@@ -1833,6 +1848,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._update_doorstation_function_plan_hint(
                     data.get("io", []), options_at_poll, poll_start, scraped=scraped
                 )
+                self.os_update_hint.installed_version_changed(self.api.comexio_version, scraped=scraped)
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -3679,7 +3695,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _unload_must_wait(self) -> bool:
         """Whether a sync (or cleanup) or a restore runs that no reload holding the restores off has ended yet."""
-        busy = self.in_sync or self._sync_lock.locked() or self._restore_lock.locked()
+        # An OS update holds the sync lock for many minutes and Comexio installs it on its own: not waited for.
+        sync_locked = self._sync_lock.locked() and not self.os_update_hint.installing
+        busy = self.in_sync or sync_locked or self._restore_lock.locked()
         return busy and not self._restores_held_for_reload
 
     def _auto_backup_held_back(self, generation: int) -> bool:
@@ -6369,6 +6387,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         bypasses the version gate (manual button press) — the endpoint's physical risk itself
         is unchanged either way. Returns whether the API call actually ran.
         """
+        if self.os_update_hint.installing:  # the check can interrupt outputs and reads a Comexio mid-update
+            return False
         current_version = self.api.comexio_version
         if not force and (current_version is None or current_version == self._last_checked_fw_version):
             return False
@@ -6390,6 +6410,96 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         warns it can briefly interrupt extension outputs. Returns whether the API call ran.
         """
         return await self._async_firmware_check_tick(force=True)
+
+    def async_start_os_update_check(self):
+        """Start the check for a newer Comexio OS release (os_update_hint.py); returns the cancel callback.
+
+        Runs at OS_UPDATE_CHECK_HOURS on Monday to Friday, and once OS_UPDATE_FIRST_CHECK_DELAY_SEC after the
+        start on any weekday: the offer is not persistent, so without that a restart would hide an open update
+        until the next working day. The request takes about 8 s and Comexio answers requests in order, so it
+        never runs inside a poll.
+        """
+        self.os_update_hint.remove_legacy_repair()
+        cancel_time = async_track_time_change(
+            self.hass, self._async_os_update_check_tick, hour=OS_UPDATE_CHECK_HOURS, minute=0, second=0
+        )
+        cancel_first = async_call_later(self.hass, OS_UPDATE_FIRST_CHECK_DELAY_SEC, self._async_os_update_first_check)
+
+        @callback
+        def cancel() -> None:
+            self._os_update_cancelled = True
+            cancel_time()
+            cancel_first()
+            if self._os_update_retry is not None:
+                self._os_update_retry()
+                self._os_update_retry = None
+
+        return cancel
+
+    async def _async_os_update_check_tick(self, now: datetime) -> None:
+        """The scheduled check: working days only (the time pattern itself cannot tell weekdays apart)."""
+        if dt_util.as_local(now).weekday() > OS_UPDATE_CHECK_LAST_WEEKDAY:
+            return
+        await self._async_check_os_update()
+
+    async def _async_os_update_first_check(self, _now: datetime) -> None:
+        """The check after the start, tried again while it cannot tell whether Comexio installs right now.
+
+        That is the moment an installation from before a reload or restart has to be adopted.
+        """
+        self._os_update_retry = None
+        if self._os_update_retries and not self._os_update_state_unknown:  # a scheduled check settled it meanwhile
+            return
+        if self._os_update_check_running:  # a scheduled check is at it: look again later, not counted as a try
+            self._retry_os_update_check()
+            return
+        try:
+            await self._async_check_os_update()
+        except Exception:  # the retry has to follow
+            _LOGGER.exception("[%s] OS update check failed", self.server_id)
+        # An installation started from the update entity meanwhile is followed.
+        if not self._os_update_state_unknown or self.os_update_hint.installing or self.unloading:
+            return
+        if self._os_update_retries >= OS_UPDATE_RETRY_MAX:
+            _LOGGER.warning(
+                "[%s] Whether Comexio installs an OS update is still not known; a running one is not followed before "
+                "the next scheduled check",
+                self.server_id,
+            )
+            return
+        self._os_update_retries += 1
+        self._retry_os_update_check()
+
+    def _retry_os_update_check(self) -> None:
+        if not (self.unloading or self._os_update_cancelled):
+            self._os_update_retry = async_call_later(
+                self.hass, OS_UPDATE_RETRY_DELAY_SEC, self._async_os_update_first_check
+            )
+
+    @_skip_when_connections_closed
+    async def _async_check_os_update(self) -> None:
+        """Ask Comexio for the offered OS version and let the hint take or clear the offer."""
+        if self._os_update_check_running or self.os_update_hint.installing:
+            return
+        self._os_update_check_running = True
+        try:
+            self._os_update_state_unknown = True
+            update = await self.api.check_os_update()
+            if update is not None:
+                compared = await self.os_update_hint.async_update(
+                    update.release_version, self.api.comexio_version, self._async_fetch_os_release_notes
+                )
+                adopted = await async_adopt_running_os_update(self.hass, self)
+                self._os_update_state_unknown = not (compared and adopted)
+        finally:
+            self._os_update_check_running = False
+
+    async def _async_fetch_os_release_notes(self, version: str) -> tuple[str, ...]:
+        """The release notes of one version from the manufacturer's page, over Home Assistant's own session.
+
+        Never the Comexio session: it carries the admin login cookie, which must not go to another host.
+        """
+        return await fetch_release_notes(async_get_clientsession(self.hass), version)
 
     def async_start_webio_range_check(self):
         """Start the nightly Web-IO analog range-check gate; returns the cancel callback.
@@ -8836,7 +8946,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         if (now - self._watchdog_started_at).total_seconds() < BUS_LOAD_STARTUP_GRACE_SEC:
             return
-        if self._watchdog_lock.locked():
+        if self._watchdog_lock.locked() or self.os_update_hint.installing:  # never a reboot into an OS update
             return
         if self._watchdog_cooldown_until and now < self._watchdog_cooldown_until:
             return
@@ -8918,6 +9028,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 baseline,
                 len(plan_map),
             )
+            if await self._async_os_update_runs():
+                return
             if (
                 self._restore_lock.locked()
                 or self._sync_lock.locked()
@@ -9016,6 +9128,14 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         the reboot makes the instance briefly unreachable right after.
         """
         async with self._watchdog_lock:
+            # Checked under the lock, which the start of an OS update refuses: none can begin after this.
+            if self.os_update_hint.installing:
+                _LOGGER.warning(
+                    "[%s] Bus-load watchdog: no emergency reboot while an OS update is installed", self.server_id
+                )
+                return
+            if await self._async_os_update_runs():
+                return
             now = dt_util.utcnow()
             _LOGGER.warning(
                 "[%s] Bus-load watchdog: EMERGENCY threshold (%s%% over %ss) exceeded — "
@@ -9064,6 +9184,31 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "The watchdog will retry on the next bus-load evaluation instead of waiting out "
                 "the normal reboot cooldown.",
             )
+
+    async def _async_os_update_runs(self) -> bool:
+        """Whether Comexio installs an OS update right now, also one this run does not follow.
+
+        Asked before the watchdog restarts anything: nothing here knows of an installation from before a reload or
+        restart, one the following gave up on, or one started in Comexio itself. An unreadable state does not hold
+        the watchdog back.
+        """
+        try:
+            running = (await self.api.os_update_status()).running
+        except ComexioError as err:
+            _LOGGER.warning(
+                "[%s] Bus-load watchdog: whether Comexio installs an OS update is not known, restarting anyway"
+                " (%s: %s)",
+                self.server_id,
+                type(err).__name__,
+                one_line(str(err)[:200]),
+            )
+            return False
+        if running:
+            self._watchdog_cooldown_until = dt_util.utcnow() + timedelta(seconds=CASCADE_COOLDOWN_SEC)
+            _LOGGER.warning(
+                "[%s] Bus-load watchdog: Comexio installs an OS update, nothing is restarted", self.server_id
+            )
+        return running
 
     def _notify_watchdog(self, notification_id: str, title: str, message: str) -> None:
         """Persistent-notification helper for watchdog events, gated on CONF_ENABLE_NOTIFICATIONS."""
@@ -11617,6 +11762,12 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 reason,
             )
             return True
+        if target.os_update_hint.installing:
+            _LOGGER.info(
+                "[%s] Reload requested (%s) waits until the Comexio OS update is no longer followed",
+                self.server_id,
+                reason,
+            )
         async with target._sync_lock, target.restores_held_off():
             await target.async_wait_for_plan_edits()
             # Re-checked under the locks: a sync or cleanup that held them may have reloaded meanwhile

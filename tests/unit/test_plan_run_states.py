@@ -15,6 +15,7 @@ from aiocomexio import (
     ComexioConnectionError,
     ComexioError,
     ComexioResponseError,
+    OsUpdateStatus,
 )
 from aiocomexio.function_plan import plan_hash
 from homeassistant.exceptions import HomeAssistantError
@@ -245,6 +246,7 @@ class _FakeCoordinator(SimpleNamespace):
     _async_refresh_onewire_status = AsyncMock()
     _async_refresh_doorstations = AsyncMock()
     _update_doorstation_function_plan_hint = MagicMock()
+    os_update_hint = MagicMock(installing=False)
     _merge_onewire_values = ComexioCoordinator._merge_onewire_values
     update_onewire = ComexioCoordinator.update_onewire
     _pending_onewire_values = ComexioCoordinator._pending_onewire_values
@@ -302,6 +304,7 @@ class _FakeCoordinator(SimpleNamespace):
     _async_report_vanished_restored = ComexioCoordinator._async_report_vanished_restored
     comexio_unreachable = ComexioCoordinator.comexio_unreachable
     _async_bus_load_emergency_reboot = ComexioCoordinator._async_bus_load_emergency_reboot
+    _async_os_update_runs = ComexioCoordinator._async_os_update_runs
     _report_certificate_changed = ComexioCoordinator._report_certificate_changed
     known_firmware = ComexioCoordinator.known_firmware
     _fail_poll_on_certificate_mismatch = ComexioCoordinator._fail_poll_on_certificate_mismatch
@@ -1579,6 +1582,29 @@ def test_an_outage_during_an_auto_start_defers_the_queued_ones(
     assert sent == [19]
 
 
+@pytest.mark.parametrize(
+    ("status", "reboots"),
+    [
+        pytest.param(AsyncMock(return_value=OsUpdateStatus(running=True, info="")), False, id="installing"),
+        pytest.param(AsyncMock(side_effect=ComexioConnectionError("down")), True, id="state unreadable"),
+    ],
+)
+def test_the_emergency_reboot_asks_comexio_about_an_update_nobody_here_follows(
+    api: ComexioAPI, status: AsyncMock, reboots: bool
+) -> None:
+    coordinator = _coordinator(
+        api,
+        _notify_watchdog=MagicMock(),
+        _async_persist_watchdog_event=AsyncMock(),
+        _watchdog_cooldown_until=None,
+    )
+    api.os_update_status = status
+    api.system_emergency_reboot = AsyncMock(return_value=True)
+    asyncio.run(coordinator._async_bus_load_emergency_reboot())
+    assert api.system_emergency_reboot.await_count == int(reboots)
+    assert coordinator._watchdog_cooldown_until is not None  # no new attempt at the next bus-load reading
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 def test_an_accepted_emergency_reboot_counts_as_an_outage(api: ComexioAPI, accepted: bool) -> None:
     coordinator = _coordinator(
@@ -1588,8 +1614,16 @@ def test_an_accepted_emergency_reboot_counts_as_an_outage(api: ComexioAPI, accep
         _watchdog_cooldown_until=None,
     )
     api.system_emergency_reboot = AsyncMock(return_value=accepted)
+    api.os_update_status = AsyncMock(return_value=OsUpdateStatus(running=False, info=""))
     asyncio.run(coordinator._async_bus_load_emergency_reboot())
     assert coordinator.comexio_unreachable is accepted
+
+
+def test_no_emergency_reboot_while_an_os_update_is_installed(api: ComexioAPI) -> None:
+    coordinator = _coordinator(api, os_update_hint=MagicMock(installing=True))
+    api.system_emergency_reboot = AsyncMock()
+    asyncio.run(coordinator._async_bus_load_emergency_reboot())
+    api.system_emergency_reboot.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

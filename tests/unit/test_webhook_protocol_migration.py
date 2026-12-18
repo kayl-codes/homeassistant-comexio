@@ -944,6 +944,7 @@ def test_the_generate_web_io_upload_replaces_a_class_under_the_sync_lock(monkeyp
         _restore_lock=SimpleNamespace(locked=lambda: False),
         unloading=False,
         first_poll_pending=False,
+        os_update_hint=SimpleNamespace(installing=False),
         webio_source_data=dict,
         ignored_marker_ids=set(),
         ignored_knx_ids=set(),
@@ -982,6 +983,7 @@ def test_the_generate_web_io_upload_waits_for_a_run_that_holds_the_sync_lock(mon
             _restore_lock=SimpleNamespace(locked=lambda: False),
             unloading=False,
             first_poll_pending=False,
+            os_update_hint=SimpleNamespace(installing=False),
             webio_source_data=dict,
             ignored_marker_ids=set(),
             ignored_knx_ids=set(),
@@ -1243,6 +1245,7 @@ def _upload_coordinator(*, unloading: bool) -> Any:
         _restore_lock=asyncio.Lock(),
         unloading=unloading,
         first_poll_pending=False,
+        os_update_hint=SimpleNamespace(installing=False),
         webio_source_data=dict,
         ignored_marker_ids=set(),
         ignored_knx_ids=set(),
@@ -1262,6 +1265,30 @@ def test_the_upload_of_a_class_is_skipped_once_the_entry_unloads(monkeypatch: py
     upload.assert_not_awaited()
     coordinator.async_webhook_target.assert_not_awaited()  # no adapter lookup for a class that is not built
     coordinator.api.generate_webio_json.assert_not_called()
+
+
+def test_the_upload_of_a_class_is_skipped_while_an_os_update_is_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from custom_components.comexio.services import misc as services_misc
+
+    upload = AsyncMock(return_value="ok")
+    monkeypatch.setattr(services_misc, "_upload_webio_class", upload)
+    coordinator = _upload_coordinator(unloading=False)
+    coordinator.os_update_hint.installing = True
+
+    async def _while_the_update_holds_the_sync_lock() -> str:
+        async with coordinator._sync_lock:
+            return await asyncio.wait_for(
+                services_misc._upload_class_under_sync_lock(coordinator, "Cls", "marker"), timeout=1
+            )
+
+    line = _run(_while_the_update_holds_the_sync_lock())
+
+    assert "OS update is being installed" in line
+    upload.assert_not_awaited()
 
 
 def test_the_upload_of_a_class_is_skipped_while_a_function_plan_restore_runs(monkeypatch: pytest.MonkeyPatch) -> None:

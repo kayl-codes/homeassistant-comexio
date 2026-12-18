@@ -39,6 +39,7 @@ GUARDED_TICKS = [
     ComexioCoordinator._async_system_info_tick,
     ComexioCoordinator._async_plan_run_state_tick,
     ComexioCoordinator._async_poll_connection_values,
+    ComexioCoordinator._async_check_os_update,
 ]
 HOW_THE_SESSION_GOES = ["home assistant stops", "entry unloads"]
 

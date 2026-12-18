@@ -50,6 +50,7 @@ def _coordinator() -> ComexioCoordinator:
     coordinator._plan_edits_running = 0
     coordinator._plan_edits_done = asyncio.Event()
     coordinator._plan_edits_done.set()
+    coordinator.os_update_hint = SimpleNamespace(installing=False)
     return coordinator
 
 

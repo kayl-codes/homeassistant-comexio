@@ -184,6 +184,20 @@ Results show up as one `update.*` entity per extension module (in that extension
 
 A configuration **"Check Firmware Now"** button forces the check on demand, bypassing the version gate (but not the underlying risk — the same brief output interruption Comexio warns about applies). Use it to test the `update.*` entities right away instead of waiting for both a version change and the nightly window.
 
+### Comexio OS updates
+
+The integration asks Comexio for the offered OS release on Monday to Friday at 08:00, 12:00, 16:00 and 20:00, and once five minutes after it starts. Beta releases and older versions are ignored. The result is the `update` entity **Comexio OS** on the hub device (visible in *Settings → Updates*): it shows the installed and the offered version and the release notes of Comexio's [download page](https://www.comexio.com/firmware-download/), or "No Update Infos" where they cannot be read. Until the first check has run, the offered version is unknown.
+
+The entity can also install the release; it is sent once, and only when you choose to install. Create a configuration backup in the Comexio web interface first. The extension modules are not updated with it. While Comexio installs, the entity shows the progress:
+
+| Progress | Meaning |
+|---|---|
+| 25 % | Comexio took the job and is installing |
+| 50 % | Comexio does not answer: it restarts |
+| 100 % | Comexio answers with the new version; the entity shows it as installed and a notification says so |
+
+Syncs, restores and function plan restarts wait until the update is over; the bus load watchdog does not restart Comexio meanwhile. If the new version does not show up (Comexio installs nothing for 5 minutes, 30 minutes pass, or it refuses the login or presents another certificate), a notification says so and the entity offers the release again; check the Comexio web interface before you start it a second time. A restart or reload of Home Assistant during an update does not stop it: the next check that finds Comexio still installing follows it again, without starting it a second time. The same applies to an update you started in the Comexio web interface. Until a check has picked it up, syncs are not held back, so do not start one by hand meanwhile; the bus load watchdog asks Comexio before it restarts anything.
+
 ## 🧩 Function Plan Management (Logikplan)
 
 The integration can manage Comexio **function plans** directly from Home Assistant. All actions are available under *Developer Tools → Actions* (or in automations) and require the admin (RSA) credentials. Active plans are stopped, edited, and re-activated automatically.
@@ -533,6 +547,20 @@ Comexio kann jedes Erweiterungsmodul am lokalen Bus auf verfügbare Firmware-Upd
 Die Ergebnisse erscheinen als je eine `update.*`-Entität pro Erweiterungsmodul (im jeweiligen Erweiterungs-Device) sowie eine für den IO-Server-Grundbaustein selbst, jeweils mit installierter/verfügbarer Firmware-Version über die HA-Standard-`update`-Entität (sichtbar in *Einstellungen → Verfügbare Updates*). Diese sind reine Anzeige — der Install-Aufruf von Comexio ist nicht angebunden, ein gefundenes Update wird weiterhin über die Comexio-Admin-Oberfläche eingespielt.
 
 Ein Konfigurations-Button **„Firmware jetzt prüfen“** erzwingt die Prüfung sofort, unabhängig vom Versions-Gate (das zugrunde liegende Risiko bleibt aber bestehen — dieselbe kurze Ausgangs-Unterbrechung, vor der Comexio warnt). Damit lassen sich die `update.*`-Entitäten sofort testen, statt auf Versionswechsel und Nachtfenster zu warten.
+
+### Comexio-OS-Updates
+
+Die Integration fragt Comexio montags bis freitags um 08:00, 12:00, 16:00 und 20:00 Uhr sowie einmal fünf Minuten nach dem Start nach der angebotenen OS-Version. Beta-Versionen und ältere Versionen werden ignoriert. Eine neuere Version erzeugt eine Reparaturmeldung (*Einstellungen → System → Reparaturen*) mit installierter und angebotener Version und den Release Notes der Comexio-[Download-Seite](https://www.comexio.com/firmware-download/), oder „No Update Infos“, wenn diese nicht lesbar sind.
+
+Ihr Dialog kann die Version auch installieren. Vorausgewählt ist **Nicht jetzt**; erst **Update jetzt installieren** startet es, und zwar genau einmal. Lege vorher im Comexio-Webinterface ein Konfigurations-Backup an. Die Erweiterungsmodule werden dabei nicht mit aktualisiert. Während Comexio installiert, zeigt die Reparaturmeldung den Fortschritt:
+
+| Fortschritt | Bedeutung |
+|---|---|
+| 25 % | Comexio hat den Auftrag angenommen und installiert |
+| 50 % | Comexio antwortet nicht: Es startet neu |
+| 100 % | Comexio antwortet mit der neuen Version; die Meldung verschwindet, eine Benachrichtigung bestätigt es |
+
+Syncs, Restores und Neustarts von Funktionsplänen warten, bis das Update vorbei ist; der Buslast-Watchdog startet Comexio solange nicht neu. Erscheint die neue Version nicht (Comexio installiert 5 Minuten lang nichts, 30 Minuten vergehen, oder es lehnt den Login ab bzw. zeigt ein anderes Zertifikat), meldet das eine Benachrichtigung und die Reparaturmeldung bietet die Version erneut an; prüfe vor einem zweiten Start das Comexio-Webinterface. Ein Neustart oder Reload von Home Assistant während eines Updates hält es nicht auf: Die nächste Prüfung, die Comexio noch beim Installieren antrifft, verfolgt es weiter, ohne es ein zweites Mal zu starten. Das gilt auch für ein Update, das du im Comexio-Webinterface gestartet hast. Bis eine Prüfung es übernommen hat, werden Syncs nicht zurückgehalten, starte also solange keinen von Hand; der Buslast-Watchdog fragt Comexio, bevor er etwas neu startet.
 
 ## 🧩 Funktionsplan-Verwaltung (Logikplan)
 
