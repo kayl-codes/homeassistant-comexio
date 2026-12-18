@@ -2,6 +2,7 @@
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import timedelta
 from enum import Enum, auto
+from functools import partial
 import logging
 import re
 from typing import Any
@@ -560,7 +561,7 @@ async def _async_finish_setup(hass: HomeAssistant, entry: ConfigEntry, coordinat
     renamed = await _async_finish_step(
         server_id, "Following the extension renames", _async_follow_extension_renames(coordinator)
     )
-    await _async_finish_step(server_id, "Starting the checks", _async_start_checks(hass, entry, coordinator))
+    _finish_step(server_id, "Starting the checks", partial(_start_comexio_checks, hass, entry, coordinator))
     if not renamed:
         _LOGGER.warning("[%s] Entities of removed Comexio items are not cleaned up until the next reload", server_id)
         return
@@ -572,14 +573,22 @@ async def _async_finish_step(server_id: str, step: str, work: Awaitable[None]) -
     try:
         await work
     except Exception:
-        _LOGGER.exception("[%s] %s after the first poll failed; reload the integration", server_id, step)
+        _log_failed_step(server_id, step)
         return False
     return True
 
 
-async def _async_start_checks(hass: HomeAssistant, entry: ConfigEntry, coordinator: ComexioCoordinator) -> None:
-    """_start_comexio_checks as a coroutine, for _async_finish_step."""
-    _start_comexio_checks(hass, entry, coordinator)
+def _finish_step(server_id: str, step: str, work: Callable[[], None]) -> None:
+    """_async_finish_step for a step that does not await."""
+    try:
+        work()
+    except Exception:
+        _log_failed_step(server_id, step)
+
+
+def _log_failed_step(server_id: str, step: str) -> None:
+    """Log the failure of a step after the first poll; to be called from its `except` block."""
+    _LOGGER.exception("[%s] %s after the first poll failed; reload the integration", server_id, step)
 
 
 async def _async_reload_after_first_poll(coordinator: ComexioCoordinator) -> None:

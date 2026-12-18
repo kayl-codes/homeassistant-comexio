@@ -1800,8 +1800,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         at once: the poll's own start follows without an await, and the button refuses while a poll runs, so no
         second read slips in between. Two polls still overlap as before (they do not take the lock).
         """
-        async with self._values_refresh_lock:
-            pass
+        await self._values_refresh_lock.acquire()
+        self._values_refresh_lock.release()
 
     async def _async_run_update(self) -> dict[str, Any]:
         """Body of _async_update_data, run while _polls_open counts it."""

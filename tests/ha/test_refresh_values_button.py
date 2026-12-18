@@ -346,10 +346,8 @@ async def test_nothing_is_read_when_a_sync_starts_while_the_press_waits_for_the_
     api = mock_comexio_api[-1]
     api.get_live_states.reset_mock()
     # Free at the first look, taken by the second: what the look inside the lock is there for.
-    looks = iter([False, True])
-
     with (
-        patch.object(coordinator, "_values_refresh_blocked", lambda: next(looks)),
+        patch.object(coordinator, "_values_refresh_blocked", side_effect=[False, True]),
         pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_BLOCKED_MSG)),
     ):
         await _press(hass)
