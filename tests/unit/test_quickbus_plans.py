@@ -584,6 +584,7 @@ def test_generate_web_io_service_builds_from_the_selected_quickbus_devices(
         _sync_lock=asyncio.Lock(),
         _restore_lock=asyncio.Lock(),
         unloading=False,
+        first_poll_pending=False,
         data={"quickbus_io": ["every device"]},
         webio_source_data=lambda: source,
         ignored_marker_ids=set(),

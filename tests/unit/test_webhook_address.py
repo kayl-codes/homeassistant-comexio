@@ -392,6 +392,7 @@ def test_the_generate_web_io_service_resolves_the_webhook_target_before_it_build
         _sync_lock=asyncio.Lock(),
         _restore_lock=asyncio.Lock(),
         unloading=False,
+        first_poll_pending=False,
         webio_source_data=lambda: _PARSED,
         ignored_marker_ids=set(),
         ignored_knx_ids=set(),
@@ -478,6 +479,17 @@ def test_the_range_check_is_skipped_when_a_sync_or_restore_starts_during_the_res
     assert result[RANGE_CHECK_SKIPPED] == 1
     coordinator.async_webhook_target.assert_awaited_once()
     assert caplog.text.count("skipping Web-IO range check") == 1
+
+
+def test_the_range_check_waits_for_the_first_poll() -> None:
+    """The data may still be the saved config's: nothing is resolved or corrected from it."""
+    coordinator = _range_tick_coordinator()
+    coordinator.first_poll_pending = True
+
+    result = asyncio.run(coordinator._async_webio_range_check_tick())
+
+    assert result[RANGE_CHECK_SKIPPED] == 1
+    coordinator.async_webhook_target.assert_not_awaited()
 
 
 def test_the_range_check_is_skipped_when_the_entry_unloads_during_the_resolve() -> None:

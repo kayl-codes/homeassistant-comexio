@@ -1223,6 +1223,34 @@ FUNCTION_PLAN_WATCHDOG_BOOT_GRACE_SEC = 600
 # hass.data key: entry ids whose last setup attempt could not reach Comexio, so the retry that
 # succeeds starts the boot grace above (each attempt builds a new coordinator).
 SETUP_UNREACHABLE_ENTRIES = f"{DOMAIN}_setup_unreachable"
+# Two-stage start: at a Home Assistant start and at a reload by the user the entry is set up from the saved config
+# plus one read of the live values, and the first full poll follows in the background.
+# hass.data key: entry ids whose next setup runs the full poll up front: a reload of the integration's own (after a
+# sync, changed options, a config changed since it was saved, ...). Set by coordinator.mark_full_setup.
+FULL_SETUP_ENTRIES = f"{DOMAIN}_full_setup"
+# hass.data key: entry id -> host of the entries unloaded in this run. While Home Assistant runs, only such an entry
+# may be set up in two stages: its saved config is the one of the Comexio it was just connected to.
+UNLOADED_ENTRY_HOSTS = f"{DOMAIN}_unloaded_entry_hosts"
+# Pause before the background poll is tried again after a failed one; doubled each time up to the maximum.
+FIRST_POLL_RETRY_SEC = 30
+FIRST_POLL_RETRY_MAX_SEC = 900
+# What a user action learns while that first poll is still running.
+FIRST_POLL_RUNNING_MSG = "Comexio is still being read after the integration started. Please try again in a minute."
+# What the "Update values" button learns when it cannot read right now / when Comexio gave no values.
+VALUES_REFRESH_BLOCKED_MSG = (
+    "The values cannot be updated right now: a sync, a restore or a full read of Comexio is running (it updates "
+    "them itself), or the changed certificate is not accepted yet. Please try again in a minute."
+)
+# The event Home Assistant's logbook.log service fires; the logbook shows it as an entry of the entity (no import of
+# the logbook component needed).
+LOGBOOK_ENTRY_EVENT = "logbook_entry"
+VALUES_REFRESH_FAILED_MSG = (
+    "Comexio gave no values for some or all of them; what it did answer is applied, the rest keeps its last value. "
+    "See the log for the cause."
+)
+VALUES_REFRESH_UNREACHABLE_MSG = (
+    "Comexio could not be reached for a new login; what it did answer is applied, the rest keeps its last value."
+)
 # ComexioAPI.last_login_error when the server could not be reached or answered garbage.
 LOGIN_ERROR_CONNECTION = "connection"
 # ComexioAPI.last_login_error when the server presented another certificate than the pinned one.
@@ -1234,6 +1262,8 @@ CERTIFICATE_CHANGED_MSG = (
 )
 # ComexioAPI.last_login_error when Comexio answered and refused the credentials (setup and poll ask for reauth).
 LOGIN_ERROR_REJECTED = "rejected"
+# What a user action learns when its login met LOGIN_ERROR_REJECTED.
+LOGIN_REJECTED_MSG = "Comexio rejected the admin login — please check the credentials (reconfigure the integration)."
 # notify services (e.g. "mobile_app_pixel_8") that get a push with a "Start plan" action when a
 # managed plan stops; the action comes back as a mobile_app_notification_action event.
 CONF_FUNCTION_PLAN_WATCHDOG_NOTIFY = "function_plan_watchdog_notify"

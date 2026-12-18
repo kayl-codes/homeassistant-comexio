@@ -245,6 +245,8 @@ async def _upload_class_under_sync_lock(coordinator: Any, class_name: str, webio
     the others are still reported; a failure before the old class is touched (target, build) says that nothing changed.
     """
     async with coordinator._sync_lock:
+        if coordinator.first_poll_pending:
+            return f"{class_name}: skipped — Comexio is still being read after the start, try again in a minute"
         if coordinator.unloading:
             return f"{class_name}: skipped — the integration is unloading"
         if coordinator._restore_lock.locked():

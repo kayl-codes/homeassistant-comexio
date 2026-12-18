@@ -463,6 +463,7 @@ def _after_a_start(monkeypatch: pytest.MonkeyPatch, *, boot: Any, written: Any =
     coordinator._full_poll_running = False
     coordinator._polls_open = 0
     coordinator._poll_overlap = False
+    coordinator._values_refresh_lock = asyncio.Lock()
     coordinator.in_sync = False
     return coordinator
 

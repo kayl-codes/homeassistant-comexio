@@ -1,6 +1,8 @@
 # Version: 0.8.1
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import timedelta
+from enum import Enum, auto
+from functools import partial
 import logging
 import re
 from typing import Any
@@ -9,7 +11,7 @@ from aiocomexio import __version__ as AIOCOMEXIO_VERSION
 from homeassistant.components import persistent_notification, webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import (
     config_validation as cv,
@@ -35,9 +37,11 @@ from .const import (
     CONF_CERTIFICATE_FINGERPRINT,
     CONF_HOST,
     CONF_INCLUDE_OFFLINE_EXTENSIONS,
+    CONF_KNX_PRERELEASE_CLEANUP_PENDING,
     CONF_SERVER_ID,
     CONFIG_ENTRY_MINOR_VERSION,
     DOMAIN,
+    FULL_SETUP_ENTRIES,
     ISSUE_KNX_PRERELEASE_CLEANUP,
     ISSUE_WEBHOOK_COMMANDS_STUCK,
     ISSUE_WEBHOOK_RESTART,
@@ -54,6 +58,7 @@ from .const import (
     STATISTICS_UNIT_FIX_START_DELAY_SEC,
     STATISTICS_UNITS_CHANGED_ISSUE_DOMAIN,
     STATISTICS_UNITS_CHANGED_ISSUE_PREFIX,
+    UNLOADED_ENTRY_HOSTS,
     MarkerKind,
     WebioClass,
     extension_firmware_update_unique_id,
@@ -122,6 +127,7 @@ _HTTPS_RETRY_HINT = " (over HTTPS — if Comexio no longer serves HTTPS, reconfi
 SERVER_LEVEL_UNIQUE_ID_SUFFIXES = (
     "webio_sync_start_btn",
     "webio_sync_cancel_btn",
+    "refresh_values_btn",
     "webio_sync_status_sensor",
     "entity_id_fix_btn",
     "fw_check_btn",
@@ -394,7 +400,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     _setup_webhooks(hass, entry, coordinator, security)
 
     try:
-        from_saved_config = await _async_connect(hass, entry, api, coordinator)
+        start = await _async_connect(hass, entry, api, coordinator)
     except Exception:
         # Close the session on any setup failure to prevent leaks on retry (ConfigEntryNotReady)
         api.close()
@@ -426,16 +432,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # whose extension was renamed in Comexio since the last setup. Must run before the entity
     # cleanup below, which would otherwise treat the old (pre-rename) unique_ids as orphaned
     # and delete them instead of letting them be renamed in place.
-    # Not from the saved config: it tells nothing new about the extensions, the next full setup checks.
+    # Not from the saved config: it tells nothing new about the extensions, the next full poll checks.
     await coordinator.async_load_extension_registry()
-    renamed_extensions = [] if from_saved_config else await coordinator.async_detect_and_migrate_extension_renames()
-    for renamed in renamed_extensions:
-        _LOGGER.info(
-            "[%s] Comexio extension renamed: '%s' -> '%s' — migrated HA entities/device in place",
-            server_id,
-            renamed["old_name"],
-            renamed["new_name"],
-        )
+    if start is _Start.POLLED:
+        await _async_follow_extension_renames(coordinator)
 
     # Restore the Bus-Load-Watchdog's persisted event history before its poll starts (below),
     # so an event written early after restart can't race the load and be lost.
@@ -468,7 +468,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(track_quickbus_devices(coordinator))
-    if not from_saved_config:
+    if start is _Start.POLLED:
         _start_comexio_checks(hass, entry, coordinator)
 
     # Set up services
@@ -492,71 +492,283 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     coordinator.take_pending_reload_skip_options()
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
-    if from_saved_config:
-        # Nothing new is known about Comexio: no entity counts as gone. The full setup after the pinned
-        # certificate answers again (accepted, or back) catches the cleanup up.
-        return True
+    if start is _Start.SAVED:
+        entry.async_create_background_task(
+            hass, _async_finish_setup(hass, entry, coordinator), f"comexio_{server_id}_first_poll"
+        )
+    elif start is _Start.POLLED:
+        await _async_cleanup_entities(hass, entry, coordinator)
+    # READ_ONLY: nothing new is known about Comexio, so no entity counts as gone. The full setup after the pinned
+    # certificate answers again (accepted, or back) catches the cleanup up.
+    return True
 
-    # ---------------------------
-    # Entity Cleanup
-    # ---------------------------
+
+class _Start(Enum):
+    """Where a setup got its data from."""
+
+    POLLED = auto()  # the first full poll ran during the setup
+    READ_ONLY = auto()  # the saved config: Comexio presents another certificate than the pinned one (#250)
+    SAVED = auto()  # the saved config and the live values; the first full poll follows in the background
+
+
+def _first_poll_may_wait(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """True when this setup may leave the first full poll to the background.
+
+    That is a setup while Home Assistant starts, and a reload by the user. A reload of the integration's own
+    (mark_full_setup) polls up front, and so does a setup of an entry that was not loaded before in this run or
+    points to another host since.
+    """
+    unloaded_host = hass.data.setdefault(UNLOADED_ENTRY_HOSTS, {}).pop(entry.entry_id, None)
+    full_setup = hass.data.setdefault(FULL_SETUP_ENTRIES, set())
+    if entry.entry_id in full_setup:
+        full_setup.discard(entry.entry_id)
+        return False
+    # The one-shot KNX pre-release check of the first setup after that update reads the polled data.
+    if entry.options.get(CONF_KNX_PRERELEASE_CLEANUP_PENDING):
+        return False
+    if hass.state in (CoreState.not_running, CoreState.starting):
+        return True
+    return hass.state is CoreState.running and unloaded_host is not None and unloaded_host == entry.data[CONF_HOST]
+
+
+async def _async_finish_setup(hass: HomeAssistant, entry: ConfigEntry, coordinator: ComexioCoordinator) -> None:
+    """Second stage of a two-stage setup: the first full poll, then what waits for it."""
+    server_id = coordinator.server_id
+    before = coordinator.saved_config_data
+    if before is None or not await coordinator.async_run_first_poll():
+        return
+    try:
+        changed = coordinator.changed_entity_sources(before)
+    except Exception:
+        # Unknown whether the entities are still right: the reload builds them from a fresh poll.
+        _LOGGER.exception("[%s] Comparing the config with the saved one failed", server_id)
+        changed = ["comparison failed"]
+    if changed:
+        # The platforms were set up from the old config: a second setup, with the poll up front this time
+        # (async_reload_entry marks it).
+        _LOGGER.info(
+            "[%s] The Comexio config changed or could not be compared with the saved one (%s): reloading",
+            server_id,
+            ", ".join(changed),
+        )
+        # Not awaited: the unload of the reload cancels this task.
+        hass.async_create_task(
+            _async_reload_after_first_poll(coordinator), f"comexio_{server_id}_reload_after_first_poll"
+        )
+        return
+    # Each step on its own: a failure of one must not keep the checks from starting or, worse, let the cleanup
+    # run against entities the rename migration did not reach (it would remove them as orphans).
+    renamed = await _async_finish_step(
+        server_id, "Following the extension renames", _async_follow_extension_renames(coordinator)
+    )
+    _finish_step(server_id, "Starting the checks", partial(_start_comexio_checks, hass, entry, coordinator))
+    if not renamed:
+        _LOGGER.warning("[%s] Entities of removed Comexio items are not cleaned up until the next reload", server_id)
+        return
+    await _async_finish_step(server_id, "Cleaning up the entities", _async_cleanup_entities(hass, entry, coordinator))
+
+
+async def _async_finish_step(server_id: str, step: str, work: Awaitable[None]) -> bool:
+    """Await `work`; a failure is logged (the setup is over already: it would be a lost task) and reported."""
+    try:
+        await work
+    except Exception:
+        _log_failed_step(server_id, step)
+        return False
+    return True
+
+
+def _finish_step(server_id: str, step: str, work: Callable[[], None]) -> None:
+    """_async_finish_step for a step that does not await."""
+    try:
+        work()
+    except Exception:
+        _log_failed_step(server_id, step)
+
+
+def _log_failed_step(server_id: str, step: str) -> None:
+    """Log the failure of a step after the first poll; to be called from its `except` block."""
+    _LOGGER.exception("[%s] %s after the first poll failed; reload the integration", server_id, step)
+
+
+async def _async_reload_after_first_poll(coordinator: ComexioCoordinator) -> None:
+    """The reload for a saved config that is outdated or could not be compared; a failure is said in the log."""
+    try:
+        reloaded = await coordinator.async_reload_entry("the saved config is outdated or could not be compared")
+    except Exception:
+        _LOGGER.exception("[%s] Reloading after the first poll failed; reload the integration", coordinator.server_id)
+        return
+    if not reloaded:
+        _LOGGER.warning(
+            "[%s] Home Assistant did not reload the integration after the first poll", coordinator.server_id
+        )
+
+
+async def _async_follow_extension_renames(coordinator: ComexioCoordinator) -> None:
+    """Migrate the entities of extensions renamed in Comexio since the last setup, and say so."""
+    for renamed in await coordinator.async_detect_and_migrate_extension_renames():
+        _LOGGER.info(
+            "[%s] Comexio extension renamed: '%s' -> '%s' — migrated HA entities/device in place",
+            coordinator.server_id,
+            renamed["old_name"],
+            renamed["new_name"],
+        )
+
+
+def _source_entries(server_id: str, data: dict[str, Any]) -> Iterable[tuple[str, dict[str, Any]]]:
+    """(unique_id, item) of every marker and KNX object (the id keyed SOURCE_CATEGORIES, "M{id}"/"K{id}")."""
+    for category in (cat for cat in SOURCE_CATEGORIES.values() if cat.id_keyed_entities):
+        for src in data.get(category.data_key, []):
+            yield f"comexio_{server_id}_{category.unique_id_infix}{src['id']}".lower(), src
+
+
+def _source_platform(src: dict[str, Any]) -> str:
+    """The platform of a marker or KNX object that is no KNX bridge."""
+    kind = src.get("kind")
+    if kind == MarkerKind.READ_ONLY:
+        return "binary_sensor" if src["type"] == "digital" else "sensor"
+    if kind == MarkerKind.TRIGGER:
+        return "button"
+    return "switch" if src["type"] == "digital" else "number"
+
+
+def _knx_composite_unique_ids(server_id: str, data: dict[str, Any]) -> set[str]:
+    """unique_ids of the DPT3.x composite cover/light entities (two K elements each, see cover.py/light.py)."""
+    infix = SOURCE_CATEGORIES[WebioClass.KNX].unique_id_infix
+    return {
+        f"comexio_{server_id}_{infix}{item['id']}_{infix}{composite['partner_id']}".lower()
+        for item in data.get("knx", [])
+        if (composite := item.get("knx_composite")) and composite["role"] == "direction"
+    }
+
+
+def _plan_run_state_unique_ids(
+    ent_reg: er.EntityRegistry, entry: ConfigEntry, coordinator: ComexioCoordinator, server_id: str
+) -> set[str]:
+    """unique_ids of the function plan run-state sensors (sensor.py), one per plan in $Fubs.
+
+    Without a scraped $Fubs the existing ones are kept; the platform removes those of plans that disappear
+    while running, the ones of plans deleted while HA was down go with the next scraped setup.
+    Like the platform, keep the plans in the cache too: a plan HA created after the scrape
+    (create_fup via a service while the setup awaits) is in fub_data, not in scraped_plan_ids.
+    """
+    if coordinator.scraped_plan_ids is not None:
+        return {
+            function_plan_run_state_unique_id(server_id, fid)
+            for fid in coordinator.scraped_plan_ids | function_plan_ids(coordinator.api.fub_data)
+        }
+    return {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
+        if e.unique_id.startswith(function_plan_run_state_unique_id(server_id, ""))
+    }
+
+
+def _offline_statistic_ids(ent_reg: er.EntityRegistry, entry: ConfigEntry, offline_unique_ids: set[str]) -> set[str]:
+    """The entity_ids of the offline IO entities, whose statistics are not orphaned."""
+    return (
+        {
+            e.entity_id
+            for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
+            if e.unique_id in offline_unique_ids
+        }
+        | {
+            deleted.entity_id
+            for deleted in ent_reg.deleted_entities.values()
+            if deleted.platform == DOMAIN and deleted.unique_id in offline_unique_ids
+        }
+        | {
+            # Registry-independent: the stable entity_id follows from the unique_id alone, so the
+            # protection survives HA purging the deleted registry entries.
+            f"sensor.{stable_object_id(uid)}"
+            for uid in offline_unique_ids
+        }
+    )
+
+
+def _remove_inactive_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    active_unique_ids: set[str],
+    expected_platform: dict[str, str],
+    bridge_reclassified_uids: set[str],
+) -> None:
+    """Delete entities that are no longer active, or that migrated to a different HA domain."""
+    ent_reg = er.async_get(hass)
+    _LOGGER.debug("Comexio Cleanup: protecting %d active unique IDs", len(active_unique_ids))
+    for entity_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        uid = entity_entry.unique_id
+        if uid not in active_unique_ids:
+            if uid in bridge_reclassified_uids:
+                _LOGGER.info(
+                    "Removing entity %s: its Marker was renamed into a KNX write-path bridge "
+                    "('[K<id>]' title suffix) and no longer gets an HA entity (Unique ID: %s)",
+                    entity_entry.entity_id,
+                    uid,
+                )
+            else:
+                _LOGGER.debug("Cleaning up orphaned entity: %s (Unique ID: %s)", entity_entry.entity_id, uid)
+            ent_reg.async_remove(entity_entry.entity_id)
+        elif uid in expected_platform and entity_entry.domain != expected_platform[uid]:
+            _remove_stale_platform_entity(hass, ent_reg, entity_entry, expected_platform[uid])
+
+
+def _remove_empty_sub_devices(hass: HomeAssistant, entry: ConfigEntry, server_id: str) -> None:
+    """Remove sub-devices that have no entities left (e.g. offline extension modules)."""
+    ent_reg = er.async_get(hass)
+    dev_reg = dr.async_get(hass)
+    hub_identifier = (DOMAIN, server_id)
+    # Pre-index device_ids that still have entities to avoid a registry scan per device.
+    devices_with_entities = {
+        e.device_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id) if e.device_id
+    }
+    for dev_entry in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        if hub_identifier in dev_entry.identifiers:
+            continue
+        if dev_entry.id not in devices_with_entities:
+            _LOGGER.info("Removing empty sub-device: %s", dev_entry.name)
+            dev_reg.async_remove_device(dev_entry.id)
+
+
+async def _async_cleanup_entities(hass: HomeAssistant, entry: ConfigEntry, coordinator: ComexioCoordinator) -> None:
+    """Remove the entities and sub-devices that the polled config no longer stands for."""
+    server_id = entry.data[CONF_SERVER_ID]
+    conf = {**entry.data, **entry.options}
+    data = coordinator.data
     ent_reg = er.async_get(hass)
 
-    # Get all IDs of objects currently recognized by the coordinator. Markers and KNX objects
-    # (registry-driven via SOURCE_CATEGORIES.id_keyed_entities) share the "M{id}"/"K{id}" unique_id
-    # shape; IO, Quickbus IOs and 1-Wire sensors use their own shapes and are handled separately below.
+    # All IDs of objects currently recognized by the coordinator. Markers and KNX objects share the
+    # "M{id}"/"K{id}" unique_id shape; IO, Quickbus IOs and 1-Wire sensors use their own shapes.
     active_unique_ids = set()
     # Bridge Markers (kind == KNX_BRIDGE, see MARKER_KNX_BRIDGE_SUFFIX_RE) get no HA entity on
-    # any platform — their uid is excluded from active_unique_ids below so the cleanup loop
-    # removes a stale entity if an existing, previously-normal marker gets manually renamed to
-    # append the bridge suffix. Tracked separately so that removal gets a specific, non-DEBUG
-    # log line instead of the generic "orphaned entity" one — an admin renaming a marker into a
-    # bridge is a deliberate, non-obvious cause for an entity to disappear.
+    # any platform — their uid is excluded from active_unique_ids so the cleanup removes a stale
+    # entity if an existing, previously-normal marker gets manually renamed to append the bridge
+    # suffix. Tracked separately so that removal gets a specific, non-DEBUG log line — an admin
+    # renaming a marker into a bridge is a deliberate, non-obvious cause for an entity to disappear.
     bridge_reclassified_uids: set[str] = set()
-    # DPT3.x composite members (cover.py/light.py, see aiocomexio parse_config's DPT3 pairing) no
-    # longer get their own switch/number entity on this platform — switch.py/number.py skip
-    # any item with knx_composite set. Their old per-K-element uid must NOT stay in
-    # active_unique_ids, or the stale pre-upgrade switch/number registry entry never gets
-    # cleaned up (it neither fails the "not in active_unique_ids" orphan check nor the
-    # platform-mismatch check below, since nothing recomputes its expected platform either)
-    # and lingers forever as a permanently-unavailable zombie duplicate of the new composite
-    # entity. Tracked separately for the same reason as bridge_reclassified_uids: a specific
-    # log line beats the generic "orphaned entity" one for a deliberate reclassification.
-    composite_reclassified_uids: set[str] = set()
-    for category in (cat for cat in SOURCE_CATEGORIES.values() if cat.id_keyed_entities):
-        for src in coordinator.data.get(category.data_key, []):
-            uid = f"comexio_{server_id}_{category.unique_id_infix}{src['id']}".lower()
-            if src.get("kind") == MarkerKind.KNX_BRIDGE:
-                bridge_reclassified_uids.add(uid)
-                continue
-            if src.get("knx_composite") is not None:
-                composite_reclassified_uids.add(uid)
-                continue
+    expected_platform: dict[str, str] = {}
+    for uid, src in _source_entries(server_id, data):
+        if src.get("kind") == MarkerKind.KNX_BRIDGE:
+            bridge_reclassified_uids.add(uid)
+            continue
+        # Markers and KNX objects share the same kind/type → platform rules.
+        expected_platform[uid] = _source_platform(src)
+        # DPT3.x composite members (cover.py/light.py) no longer get their own switch/number entity:
+        # their old per-K-element uid must not stay active, or the stale pre-upgrade registry entry
+        # lingers as a permanently unavailable duplicate of the composite entity.
+        if src.get("knx_composite") is None:
             active_unique_ids.add(uid)
-
-    # DPT3.x composite cover/light entities (cover.py/light.py, see
-    # aiocomexio parse_config's DPT3 pairing) use their own two-K-element unique_id shape
-    # (ComexioKnxDpt3Entity.__init__) — distinct from the per-K-element uid excluded above,
-    # which both halves of a composite keep unused: they still exist as $FubModules["11"]
-    # entries, just without their own switch/number entity on this platform.
-    knx_infix = SOURCE_CATEGORIES[WebioClass.KNX].unique_id_infix
-    for knx_item in coordinator.data.get("knx", []):
-        composite = knx_item.get("knx_composite")
-        if composite and composite["role"] == "direction":
-            active_unique_ids.add(
-                f"comexio_{server_id}_{knx_infix}{knx_item['id']}_{knx_infix}{composite['partner_id']}".lower()
-            )
+    active_unique_ids |= _knx_composite_unique_ids(server_id, data)
 
     include_offline = conf.get(CONF_INCLUDE_OFFLINE_EXTENSIONS, False)
-    for io in coordinator.data.get("io", []):
-        # An IO of an unsupported type has no entity: an earlier one (a writable number) goes (#196).
-        if io_has_entity(io, include_offline):
-            active_unique_ids.add(io_unique_id(server_id, io))
-    quickbus_platforms, quickbus_offline_uids = _quickbus_entity_uids(server_id, coordinator.data, include_offline)
+    # An IO of an unsupported type has no entity: an earlier one (a writable number) goes (#196).
+    ios_with_entity = [io for io in data.get("io", []) if io_has_entity(io, include_offline)]
+    active_unique_ids |= {io_unique_id(server_id, io) for io in ios_with_entity}
+    quickbus_platforms, quickbus_offline_uids = _quickbus_entity_uids(server_id, data, include_offline)
     active_unique_ids |= quickbus_platforms.keys()
     onewire_platforms = _onewire_entity_uids(
         server_id,
-        coordinator.data,
+        data,
         coordinator.api.onewire_known,
         er.async_entries_for_config_entry(ent_reg, entry.entry_id),
     )
@@ -564,25 +776,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     # Server-level buttons and sensors (these are always active)
     active_unique_ids |= _server_level_unique_ids(entry, server_id)
-
-    # Function plan run-state sensors (sensor.py), one per plan in $Fubs. Without a
-    # scraped $Fubs the existing ones are kept; the platform removes those of plans that disappear
-    # while running, the ones of plans deleted while HA was down go with the next scraped setup.
-    # Like the platform, keep the plans in the cache too: a plan HA created after the scrape
-    # (create_fup via a service while the setup awaits) is in fub_data, not in scraped_plan_ids.
-    if coordinator.scraped_plan_ids is not None:
-        plan_uids = {
-            function_plan_run_state_unique_id(server_id, fid)
-            for fid in coordinator.scraped_plan_ids | function_plan_ids(coordinator.api.fub_data)
-        }
-    else:
-        plan_uids = {
-            e.unique_id
-            for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
-            if e.unique_id.startswith(function_plan_run_state_unique_id(server_id, ""))
-        }
+    plan_uids = _plan_run_state_unique_ids(ent_reg, entry, coordinator, server_id)
     active_unique_ids |= plan_uids
-
     active_unique_ids |= _doorstation_entity_uids(
         ent_reg, entry, server_id, import_ios=conf.get("import_ios", True), ignored_types=ignored_io_types(conf)
     )
@@ -602,30 +797,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # same way as the IO entities above, since extension existence is independent of the
     # firmware check ever having run — entities just stay "unknown" until the first check.
     active_unique_ids.add(f"comexio_{server_id}_base_firmware_update")
-    for ext_name in known_extension_names(coordinator.data, include_offline):
+    for ext_name in known_extension_names(data, include_offline):
         active_unique_ids.add(extension_firmware_update_unique_id(server_id, ext_name))
 
-    # Build expected-platform map so that entities which migrated to a different
-    # HA domain (e.g. sensor → binary_sensor after firmware upgrade) get removed.
-    # Markers and KNX objects share the same kind/type → platform rules.
-    expected_platform: dict[str, str] = {}
-    for category in (cat for cat in SOURCE_CATEGORIES.values() if cat.id_keyed_entities):
-        for src in coordinator.data.get(category.data_key, []):
-            kind = src.get("kind")
-            if kind == MarkerKind.KNX_BRIDGE:
-                # No entity on any platform — already excluded from active_unique_ids above,
-                # so it is cleaned up as orphaned rather than via a platform-mismatch here.
-                continue
-            uid = f"comexio_{server_id}_{category.unique_id_infix}{src['id']}".lower()
-            if kind == MarkerKind.READ_ONLY:
-                expected_platform[uid] = "binary_sensor" if src["type"] == "digital" else "sensor"
-            elif kind == MarkerKind.TRIGGER:
-                expected_platform[uid] = "button"
-            else:
-                expected_platform[uid] = "switch" if src["type"] == "digital" else "number"
-    for io in coordinator.data.get("io", []):
-        if io_has_entity(io, include_offline) and (platform := io_platform(io)):
-            expected_platform[io_unique_id(server_id, io)] = platform
+    # The expected platforms so that entities which migrated to a different HA domain
+    # (e.g. sensor → binary_sensor after firmware upgrade) get removed.
+    expected_platform |= {
+        io_unique_id(server_id, io): platform for io in ios_with_entity if (platform := io_platform(io))
+    }
     expected_platform |= quickbus_platforms | onewire_platforms
     # The run-state sensors were binary sensors before they became enum sensors.
     expected_platform |= dict.fromkeys(plan_uids, "sensor")
@@ -636,77 +815,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # entries count too: after the first restart with the extension offline, its entities are
     # already gone from the live registry, but their statistics must stay protected.
     offline_unique_ids = {
-        io_unique_id(server_id, io) for io in coordinator.data.get("io", []) if offline_io_skipped(io, include_offline)
+        io_unique_id(server_id, io) for io in data.get("io", []) if offline_io_skipped(io, include_offline)
     } | quickbus_offline_uids
-    coordinator.offline_entity_statistic_ids = (
-        {
-            e.entity_id
-            for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
-            if e.unique_id in offline_unique_ids
-        }
-        | {
-            deleted.entity_id
-            for deleted in ent_reg.deleted_entities.values()
-            if deleted.platform == DOMAIN and deleted.unique_id in offline_unique_ids
-        }
-        | {
-            # Registry-independent: the stable entity_id follows from the unique_id alone, so the
-            # protection survives HA purging the deleted registry entries.
-            f"sensor.{stable_object_id(uid)}"
-            for uid in offline_unique_ids
-        }
-    )
+    coordinator.offline_entity_statistic_ids = _offline_statistic_ids(ent_reg, entry, offline_unique_ids)
 
-    # Delete entities that are no longer active, or that migrated to a different HA domain.
-    _LOGGER.debug("Comexio Cleanup: protecting %d active unique IDs", len(active_unique_ids))
-    for entity_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
-        uid = entity_entry.unique_id
-        if uid not in active_unique_ids:
-            if uid in bridge_reclassified_uids:
-                _LOGGER.info(
-                    "Removing entity %s: its Marker was renamed into a KNX write-path bridge "
-                    "('[K<id>]' title suffix) and no longer gets an HA entity (Unique ID: %s)",
-                    entity_entry.entity_id,
-                    uid,
-                )
-            else:
-                _LOGGER.debug("Cleaning up orphaned entity: %s (Unique ID: %s)", entity_entry.entity_id, uid)
-            ent_reg.async_remove(entity_entry.entity_id)
-        elif uid in expected_platform and entity_entry.domain != expected_platform[uid]:
-            _remove_stale_platform_entity(hass, ent_reg, entity_entry, expected_platform[uid])
-
-    # Remove sub-devices that have no entities left (e.g. offline extension modules).
+    _remove_inactive_entities(hass, entry, active_unique_ids, expected_platform, bridge_reclassified_uids)
     # Skipped when include_offline_extensions is enabled — devices stay visible as unavailable.
     if not include_offline:
-        dev_reg = dr.async_get(hass)
-        hub_identifier = (DOMAIN, server_id)
-        # Pre-index device_ids that still have entities to avoid a registry scan per device.
-        devices_with_entities = {
-            e.device_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id) if e.device_id
-        }
-        for dev_entry in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
-            if hub_identifier in dev_entry.identifiers:
-                continue
-            if dev_entry.id not in devices_with_entities:
-                _LOGGER.info("Removing empty sub-device: %s", dev_entry.name)
-                dev_reg.async_remove_device(dev_entry.id)
+        _remove_empty_sub_devices(hass, entry, server_id)
 
     # Re-run orphaned-statistics check after entity cleanup so that entities removed
     # above (e.g. offline extension IOs) are immediately detected as orphaned statistics,
     # without waiting for the next scheduled poll.
     await coordinator.async_check_orphaned_statistics(conf)
 
-    return True
-
 
 async def _async_connect(
     hass: HomeAssistant, entry: ConfigEntry, api: ComexioAPI, coordinator: ComexioCoordinator
-) -> bool:
-    """Log in and run the first refresh; True when the entry starts read only from its saved config instead (#250).
+) -> _Start:
+    """Log in and get the data the setup is built from.
 
-    Another certificate than the pinned one gets no login, or fails the first poll after one: the setup goes on
-    from the config the last scraped poll saved, so the entities stay and webhook pushes keep arriving. Without
-    one it waits for the repair.
+    While Home Assistant starts and at a reload by the user, that is the saved config with the live values
+    (_Start.SAVED); otherwise the first refresh. Another certificate than the pinned one gets no login, or fails
+    the first poll after one: the setup goes on from the config the last scraped poll saved, so the entities stay
+    and webhook pushes keep arriving. Without one it waits for the repair.
     """
     # The saved 1-Wire sensors first: a first poll that reads none keeps the last known ones (those, not none), and
     # the webhook ids of their commands are registered with them. A reading pushed during the login or the first
@@ -719,7 +851,7 @@ async def _async_connect(
             # fingerprints and asks.
             async_certificate_changed(hass, entry, actual, coordinator.known_firmware)
             if await coordinator.async_start_from_saved_config():
-                return True
+                return _Start.READ_ONLY
             raise ConfigEntryNotReady(
                 f"Comexio at {entry.data[CONF_HOST]} presents another certificate than the pinned one — see Repairs"
             )
@@ -736,11 +868,13 @@ async def _async_connect(
     async_clear_certificate_changed(hass, entry.entry_id)
     # Before the update listener is registered: recording the pin's issuer reloads nothing.
     await async_learn_pin_authority(hass, entry)
+    if _first_poll_may_wait(hass, entry) and await coordinator.async_start_from_saved_states():
+        return _Start.SAVED
     return await _async_first_refresh(entry, coordinator)
 
 
-async def _async_first_refresh(entry: ConfigEntry, coordinator: ComexioCoordinator) -> bool:
-    """Run the first refresh after a login; True when it met another certificate and the saved config stands in."""
+async def _async_first_refresh(entry: ConfigEntry, coordinator: ComexioCoordinator) -> _Start:
+    """Run the first refresh after a login; READ_ONLY when it met another certificate and the saved config stands in."""
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady:
@@ -749,9 +883,9 @@ async def _async_first_refresh(entry: ConfigEntry, coordinator: ComexioCoordinat
             raise
         _LOGGER.debug("Comexio first poll for %s failed: %s", entry.data[CONF_HOST], coordinator.last_exception)
         if await coordinator.async_start_from_saved_config():
-            return True
+            return _Start.READ_ONLY
         raise
-    return False
+    return _Start.POLLED
 
 
 def _start_comexio_checks(hass: HomeAssistant, entry: ConfigEntry, coordinator: ComexioCoordinator) -> None:
@@ -1273,6 +1407,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
         # is missing, and a KeyError here would leave that entry failed to unload.
         coordinator = hass.data[DOMAIN].pop(entry.entry_id, None)
         if coordinator and hasattr(coordinator, "api"):
+            hass.data.setdefault(UNLOADED_ENTRY_HOSTS, {})[entry.entry_id] = entry.data.get(CONF_HOST)
             # Only now, not before the wait: the work it waited for still sends its pushes, and a failed unload
             # keeps them. The reloaded entry's watchdog takes the plans' pushes over (its first check alarms every
             # stopped and deleted plan); a check of this one still running sends nothing more (a push with buttons
