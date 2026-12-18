@@ -6192,9 +6192,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None
         # The IO read logs a repeated failure at DEBUG only, so the message's "see the log" needs a line of its own.
         _LOGGER.warning(
-            "[%s] Comexio gave no values for some or all items (IO read: %s)",
+            "[%s] Comexio gave no values for some or all items (IO read error: %s)",
             self.server_id,
-            self.api.io_live_fetch_error or "no error recorded",
+            self.api.io_live_fetch_error or "none, the marker/KNX read gave nothing",
         )
         return VALUES_REFRESH_FAILED_MSG
 

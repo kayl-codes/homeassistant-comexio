@@ -142,6 +142,7 @@ async def test_a_refresh_comexio_does_not_answer_fails_and_keeps_the_values(
 
     assert hass.states.get(MARKER_SWITCH).state == "on"
     assert "Comexio gave no values for some or all items" in caplog.text
+    assert "the marker/KNX read gave nothing" in caplog.text
 
 
 async def test_a_read_without_an_answer_does_not_undo_a_failed_poll(
@@ -159,6 +160,20 @@ async def test_a_read_without_an_answer_does_not_undo_a_failed_poll(
         await coordinator.async_refresh_live_values()
 
     assert not coordinator.last_update_success
+
+
+async def test_a_complete_read_undoes_a_failed_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns)
+    coordinator.last_update_success = False
+
+    await coordinator.async_refresh_live_values()
+
+    assert coordinator.last_update_success
 
 
 @pytest.mark.parametrize("busy", ["sync", "restore"])
