@@ -1248,6 +1248,9 @@ VALUES_REFRESH_FAILED_MSG = (
     "Comexio gave no values for some or all of them; what it did answer is applied, the rest keeps its last value. "
     "See the log for the cause."
 )
+VALUES_REFRESH_UNREACHABLE_MSG = (
+    "Comexio could not be reached for a new login; what it did answer is applied, the rest keeps its last value."
+)
 # ComexioAPI.last_login_error when the server could not be reached or answered garbage.
 LOGIN_ERROR_CONNECTION = "connection"
 # ComexioAPI.last_login_error when the server presented another certificate than the pinned one.

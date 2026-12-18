@@ -446,6 +446,7 @@ async def test_a_first_stage_that_gives_up_leaves_no_offline_extensions_behind(
     answer: tuple[None, None] | Exception,
 ) -> None:
     seen: list[set[str] | None] = []
+    reads: list[None] = []
     first_refresh = ComexioCoordinator.async_config_entry_first_refresh
     live_states = api_returns["get_live_states"]
 
@@ -462,6 +463,7 @@ async def test_a_first_stage_that_gives_up_leaves_no_offline_extensions_behind(
             mock_comexio_api[-1].get_live_states.side_effect = answer
         else:
             mock_comexio_api[-1].get_live_states.return_value = answer
+        reads.append(None)
         return await start(coordinator)
 
     with (
@@ -470,6 +472,7 @@ async def test_a_first_stage_that_gives_up_leaves_no_offline_extensions_behind(
     ):
         await _setup(hass, saved_entry)
 
+    assert len(reads) == 1  # the first stage was tried and gave up
     assert seen == [None]
 
 
@@ -612,10 +615,10 @@ async def test_a_comparison_with_the_saved_config_that_fails_reloads_the_entry(
 
 @pytest.mark.logged_exception
 @pytest.mark.parametrize(
-    ("target", "step"),
+    ("target", "step", "cleaned_up"),
     [
-        ("custom_components.comexio._start_comexio_checks", "Starting the checks"),
-        ("custom_components.comexio._async_cleanup_entities", "Cleaning up the entities"),
+        ("custom_components.comexio._start_comexio_checks", "Starting the checks", True),
+        ("custom_components.comexio._async_cleanup_entities", "Cleaning up the entities", False),
     ],
     ids=["checks", "cleanup"],
 )
@@ -626,7 +629,16 @@ async def test_a_failing_later_step_is_said_in_the_log_and_the_entry_stays_loade
     caplog: pytest.LogCaptureFixture,
     target: str,
     step: str,
+    cleaned_up: bool,
 ) -> None:
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "switch",
+        DOMAIN,
+        f"comexio_{SERVER_ID}_m999",
+        config_entry=saved_entry,
+        suggested_object_id=f"{SERVER_ID}_m999",
+    )
     await _setup(hass, saved_entry)
 
     with patch(target, side_effect=RuntimeError("step broke")):
@@ -634,6 +646,7 @@ async def test_a_failing_later_step_is_said_in_the_log_and_the_entry_stays_loade
 
     assert f"{step} after the first poll failed" in caplog.text
     assert saved_entry.state is ConfigEntryState.LOADED
+    assert (registry.async_get(ORPHANED_MARKER) is None) is cleaned_up
 
 
 async def test_a_failing_first_poll_warns_once_for_the_whole_streak(

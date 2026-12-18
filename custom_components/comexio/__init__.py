@@ -546,7 +546,9 @@ async def _async_finish_setup(hass: HomeAssistant, entry: ConfigEntry, coordinat
         # The platforms were set up from the old config: a second setup, with the poll up front this time
         # (async_reload_entry marks it).
         _LOGGER.info(
-            "[%s] The Comexio config changed since it was saved (%s): reloading", server_id, ", ".join(changed)
+            "[%s] The Comexio config changed or could not be compared with the saved one (%s): reloading",
+            server_id,
+            ", ".join(changed),
         )
         # Not awaited: the unload of the reload cancels this task.
         hass.async_create_task(
@@ -581,9 +583,9 @@ async def _async_start_checks(hass: HomeAssistant, entry: ConfigEntry, coordinat
 
 
 async def _async_reload_after_first_poll(coordinator: ComexioCoordinator) -> None:
-    """The reload for a config that changed since it was saved; a failure is said in the log."""
+    """The reload for a saved config that is outdated or could not be compared; a failure is said in the log."""
     try:
-        reloaded = await coordinator.async_reload_entry("the config changed since it was saved")
+        reloaded = await coordinator.async_reload_entry("the saved config is outdated or could not be compared")
     except Exception:
         _LOGGER.exception("[%s] Reloading after the first poll failed; reload the integration", coordinator.server_id)
         return

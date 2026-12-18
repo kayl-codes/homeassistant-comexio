@@ -204,6 +204,7 @@ from .const import (
     UPTIME_POLL_INTERVAL_SEC,
     VALUES_REFRESH_BLOCKED_MSG,
     VALUES_REFRESH_FAILED_MSG,
+    VALUES_REFRESH_UNREACHABLE_MSG,
     WATCHDOG_HISTORY_MAX_ENTRIES,
     WEBHOOK_ADDRESS_AUTO,
     WEBHOOK_EARLY_ONEWIRE_LOG_MSG,
@@ -6178,22 +6179,33 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # The live read does not log in, and the last poll may be long ago: a lapsed admin session (login()
         # leaves a working one alone) is the likeliest cause, so read once more.
         if not await self.api.login():
-            reasons = {LOGIN_ERROR_REJECTED: LOGIN_REJECTED_MSG, LOGIN_ERROR_CERTIFICATE: CERTIFICATE_CHANGED_MSG}
+            reasons = {
+                LOGIN_ERROR_REJECTED: LOGIN_REJECTED_MSG,
+                LOGIN_ERROR_CERTIFICATE: CERTIFICATE_CHANGED_MSG,
+                LOGIN_ERROR_CONNECTION: VALUES_REFRESH_UNREACHABLE_MSG,
+            }
             return reasons.get(self.api.last_login_error, VALUES_REFRESH_FAILED_MSG)
         # A sync, restore or full poll may have started during the login.
         if self._values_refresh_blocked():
             return VALUES_REFRESH_BLOCKED_MSG
         if await self._async_apply_saved_live_states(self.data, keep_known=True):
             return None
+        # The IO read logs a repeated failure at DEBUG only, so the message's "see the log" needs a line of its own.
+        _LOGGER.warning(
+            "[%s] Comexio gave no values for some or all items (IO read: %s)",
+            self.server_id,
+            self.api.io_live_fetch_error or "no error recorded",
+        )
         return VALUES_REFRESH_FAILED_MSG
 
     async def async_refresh_live_values(self) -> dict[str, int]:
         """Read the live values of markers, KNX objects and IOs once, without scraping the config ("Update values").
 
         The count of each kind that is shown. Raises HomeAssistantError when nothing can be read now
-        (VALUES_REFRESH_BLOCKED_MSG, also while another press is reading), Comexio refused the new login or
-        gave no values (VALUES_REFRESH_FAILED_MSG). What Comexio did answer is applied, the rest keeps its last
-        value.
+        (VALUES_REFRESH_BLOCKED_MSG: also while another press is reading, and when a sync or poll started during the
+        new login), the new login did not work (LOGIN_REJECTED_MSG, CERTIFICATE_CHANGED_MSG,
+        VALUES_REFRESH_UNREACHABLE_MSG) or Comexio gave no values (VALUES_REFRESH_FAILED_MSG). What Comexio did
+        answer is applied, the rest keeps its last value.
         """
         if not self.data or self._values_refresh_blocked() or self._values_refresh_lock.locked():
             raise HomeAssistantError(VALUES_REFRESH_BLOCKED_MSG)
@@ -6210,7 +6222,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except _PollMetAnotherCertificate as err:
                 raise HomeAssistantError(str(err)) from err
             # Also after a half answer: what was read is in the data already and goes to the entities.
-            self._async_publish_pushed_value()
+            # Only a complete read proves Comexio reachable and may undo a failed poll.
+            publish = self.async_update_listeners if failure else self._async_publish_pushed_value
+            publish()
             self.schedule_plan_preview_refresh()
             if failure:
                 raise HomeAssistantError(failure)

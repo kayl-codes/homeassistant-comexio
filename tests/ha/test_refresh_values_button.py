@@ -24,6 +24,7 @@ from custom_components.comexio.const import (
     LOGIN_REJECTED_MSG,
     VALUES_REFRESH_BLOCKED_MSG,
     VALUES_REFRESH_FAILED_MSG,
+    VALUES_REFRESH_UNREACHABLE_MSG,
 )
 from custom_components.comexio.coordinator import ComexioCoordinator
 from tests.ha.conftest import SERVER_ID
@@ -131,6 +132,7 @@ async def test_a_refresh_comexio_does_not_answer_fails_and_keeps_the_values(
     mock_config_entry: MockConfigEntry,
     mock_comexio_api: list[ComexioAPI],
     api_returns: dict,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     await _loaded(hass, mock_config_entry, api_returns)
     mock_comexio_api[-1].get_live_states.return_value = (None, None)
@@ -139,6 +141,24 @@ async def test_a_refresh_comexio_does_not_answer_fails_and_keeps_the_values(
         await _press(hass)
 
     assert hass.states.get(MARKER_SWITCH).state == "on"
+    assert "Comexio gave no values for some or all items" in caplog.text
+
+
+async def test_a_read_without_an_answer_does_not_undo_a_failed_poll(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns)
+    mock_comexio_api[-1].get_live_states.return_value = (None, None)
+    coordinator.last_update_success = False
+
+    # Called directly: the button itself is unavailable after a failed poll.
+    with pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_FAILED_MSG)):
+        await coordinator.async_refresh_live_values()
+
+    assert not coordinator.last_update_success
 
 
 @pytest.mark.parametrize("busy", ["sync", "restore"])
@@ -254,7 +274,7 @@ async def test_no_second_read_when_the_login_does_not_work_either(
     [
         (LOGIN_ERROR_REJECTED, LOGIN_REJECTED_MSG),
         (LOGIN_ERROR_CERTIFICATE, CERTIFICATE_CHANGED_MSG),
-        (LOGIN_ERROR_CONNECTION, VALUES_REFRESH_FAILED_MSG),
+        (LOGIN_ERROR_CONNECTION, VALUES_REFRESH_UNREACHABLE_MSG),
     ],
     ids=["rejected", "certificate", "unreachable"],
 )
