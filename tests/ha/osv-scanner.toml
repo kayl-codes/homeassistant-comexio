@@ -223,6 +223,55 @@ id = "GHSA-wqgw-9xfh-qf2g"
 ignoreUntil = 2027-03-31
 reason = "Pillow==12.3.0 is pinned by homeassistant==2026.10.4 (test-only toolchain); fixed in 13.0.0 by HA's own bump"
 
+# --- orjson 3.11.9: Home Assistant Core's own exact pin (homeassistant==2026.10.4 requires
+# orjson==3.11.9). The integration never imports orjson. No fixed release exists: all three advisories
+# are listed as affecting orjson up to and including 3.13.0, the newest release (PyPI, 2026-12-18), and
+# two of them (GHSA-xx49-6mph-j9xm, GHSA-8w9h-qcf8-jg86) are "unfixed in upstream". Re-check on an HA bump.
+[[IgnoredVulns]]
+id = "GHSA-x24x-6cph-g679"
+ignoreUntil = 2027-03-31
+reason = "orjson==3.11.9 is pinned by homeassistant==2026.10.4 (test-only toolchain); affects every release up to 3.13.0, no fix exists"
+
+[[IgnoredVulns]]
+id = "CVE-2026-120506"
+ignoreUntil = 2027-03-31
+reason = "Alias of GHSA-x24x-6cph-g679 (orjson, test-only toolchain, no fix exists)"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+ignoreUntil = 2027-03-31
+reason = "Alias of GHSA-x24x-6cph-g679 (orjson, test-only toolchain, no fix exists)"
+
+[[IgnoredVulns]]
+id = "GHSA-xx49-6mph-j9xm"
+ignoreUntil = 2027-03-31
+reason = "orjson==3.11.9 is pinned by homeassistant==2026.10.4 (test-only toolchain); affects every release up to 3.13.0, unfixed upstream"
+
+[[IgnoredVulns]]
+id = "CVE-2026-111189"
+ignoreUntil = 2027-03-31
+reason = "Alias of GHSA-xx49-6mph-j9xm (orjson, test-only toolchain, no fix exists)"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+ignoreUntil = 2027-03-31
+reason = "Alias of GHSA-xx49-6mph-j9xm (orjson, test-only toolchain, no fix exists)"
+
+[[IgnoredVulns]]
+id = "GHSA-8w9h-qcf8-jg86"
+ignoreUntil = 2027-03-31
+reason = "orjson==3.11.9 is pinned by homeassistant==2026.10.4 (test-only toolchain); affects every release up to 3.13.0, unfixed upstream"
+
+[[IgnoredVulns]]
+id = "CVE-2026-111182"
+ignoreUntil = 2027-03-31
+reason = "Alias of GHSA-8w9h-qcf8-jg86 (orjson, test-only toolchain, no fix exists)"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+ignoreUntil = 2027-03-31
+reason = "Alias of GHSA-8w9h-qcf8-jg86 (orjson, test-only toolchain, no fix exists)"
+
 # --- anyio / pygments: false positives. OSV-Scanner reports the dependency *lower bounds* from HA's
 # metadata (anyio 4.9.0, pygments 2.9.0) as if they were installed versions; pip actually resolves
 # anyio 4.15.1, pygments 2.21.0 (HA test job log, PR #135), past the fixed versions. idna needs no
