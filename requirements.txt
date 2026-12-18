@@ -1,2 +1,2 @@
-aiocomexio==0.17.0
+aiocomexio==0.18.0
 idna>=3.15
