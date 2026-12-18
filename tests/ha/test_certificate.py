@@ -2694,7 +2694,7 @@ async def test_a_registered_certificate_expiry_sensor_survives_the_next_setup_of
     await hass.async_block_till_done()
 
     await hass.config_entries.async_setup(pinned_entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert pinned_entry.state is ConfigEntryState.LOADED
     assert registry.async_get(CERTIFICATE_EXPIRY_SENSOR) is not None
@@ -2715,7 +2715,7 @@ async def test_dropping_the_pin_removes_the_certificate_expiry_sensor(
 
     # The default handshake finds no HTTPS: the entry comes back on HTTP, and the cleanup drops the sensor.
     await hass.config_entries.async_setup(pinned_entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert pinned_entry.state is ConfigEntryState.LOADED
     assert CONF_CERTIFICATE_FINGERPRINT not in pinned_entry.data

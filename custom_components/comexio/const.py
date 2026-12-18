@@ -1259,6 +1259,8 @@ CERTIFICATE_CHANGED_MSG = (
 )
 # ComexioAPI.last_login_error when Comexio answered and refused the credentials (setup and poll ask for reauth).
 LOGIN_ERROR_REJECTED = "rejected"
+# What a user action learns when its login met LOGIN_ERROR_REJECTED.
+LOGIN_REJECTED_MSG = "Comexio rejected the admin login — please check the credentials (reconfigure the integration)."
 # notify services (e.g. "mobile_app_pixel_8") that get a push with a "Start plan" action when a
 # managed plan stops; the action comes back as a mobile_app_notification_action event.
 CONF_FUNCTION_PLAN_WATCHDOG_NOTIFY = "function_plan_watchdog_notify"

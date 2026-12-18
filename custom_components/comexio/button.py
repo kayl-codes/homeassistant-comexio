@@ -57,6 +57,7 @@ from .const import (
     LOGBOOK_ENTRY_EVENT,
     LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_REJECTED,
+    LOGIN_REJECTED_MSG,
     PLAN_FAILURE_NOT_RESOLVED,
     PLAN_WIRING_ACTIONS,
     RANGE_CHECK_CHECKED,
@@ -587,9 +588,7 @@ async def _ensure_sync_login(api: Any) -> None:
 def _sync_login_error(reason: str | None) -> _SyncLoginError:
     """Why a sync could not start, from ComexioAPI.last_login_error."""
     if reason == LOGIN_ERROR_REJECTED:
-        return _SyncLoginError(
-            "Comexio rejected the admin login — please check the credentials (reconfigure the integration)."
-        )
+        return _SyncLoginError(LOGIN_REJECTED_MSG)
     if reason == LOGIN_ERROR_CERTIFICATE:
         return _SyncLoginError(CERTIFICATE_CHANGED_MSG)
     return _SyncLoginError(
@@ -3695,6 +3694,7 @@ class ComexioRefreshValuesButton(ComexioStableEntityIdMixin, CoordinatorEntity[C
             raise
         except Exception as err:
             # Not a message of ours (a transport error, a session closed by an unload): HA shows it as "unknown".
+            _LOGGER.exception("[%s] Updating the values failed", self.server_id)
             self._log_to_activity(f"Update values failed: {type(err).__name__}")
             raise HomeAssistantError(f"Updating the values failed ({type(err).__name__}); see the log") from err
         finally:

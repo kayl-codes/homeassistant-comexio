@@ -85,6 +85,14 @@ def auto_enable_custom_integrations(fail_on_logged_exception: None, enable_custo
 
 
 @pytest.fixture(autouse=True)
+def no_statistics_unit_fix_delay() -> Generator[None]:
+    """The statistics unit fix waits 15 s of real time before it starts; a test that waits for the background
+    tasks of an entry (the second stage of a start is one) would sit that out."""
+    with patch("custom_components.comexio.STATISTICS_UNIT_FIX_START_DELAY_SEC", 0):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def services_yaml_copy(tmp_path: Path) -> Generator[Path]:
     """Redirect the runtime rewrite of services.yaml (plan/backup dropdowns) to a copy.
 

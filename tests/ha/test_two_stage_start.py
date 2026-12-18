@@ -353,13 +353,19 @@ async def test_a_config_changed_since_it_was_saved_runs_neither_checks_nor_renam
     config = copy.deepcopy(api_returns["get_raw_config"])
     config["FubModules"]["2"]["8"] = {"Id": 8, "Name": "Neu", "Type": 1}
     api_returns["get_raw_config"] = config
-    calls = SimpleNamespace(renames=0)
+    calls = SimpleNamespace(checks=0, renames=0)
+
+    def checks(*_args: Any) -> None:
+        calls.checks += 1
 
     async def renames(_coordinator: ComexioCoordinator) -> list[dict[str, Any]]:
         calls.renames += 1
         return []
 
-    with patch.object(ComexioCoordinator, "async_detect_and_migrate_extension_renames", renames):
+    with (
+        patch("custom_components.comexio._start_comexio_checks", checks),
+        patch.object(ComexioCoordinator, "async_detect_and_migrate_extension_renames", renames),
+    ):
         first = await _setup(hass, saved_entry)
         await _finish(hass, first_poll_gate)
         await hass.async_block_till_done(wait_background_tasks=True)
@@ -369,7 +375,8 @@ async def test_a_config_changed_since_it_was_saved_runs_neither_checks_nor_renam
     assert mock_comexio_api[-1].get_raw_config.await_count == 1
     assert mock_comexio_api[-1] is not first.api
     assert hass.data[DOMAIN][saved_entry.entry_id] is not first
-    assert calls.renames == 1  # the second, polled setup's own; the first setup's second stage ran none
+    # The second, polled setup's own; the first setup's second stage ran none.
+    assert (calls.checks, calls.renames) == (1, 1)
 
 
 @pytest.mark.logged_exception
@@ -407,6 +414,7 @@ async def test_a_failing_rename_step_still_starts_the_checks_but_skips_the_clean
     assert registry.async_get(ORPHANED_MARKER) is not None
     assert saved_entry.state is ConfigEntryState.LOADED
     assert "Following the extension renames after the first poll failed" in caplog.text
+    assert "are not cleaned up until the next reload" in caplog.text
 
 
 @pytest.mark.parametrize("fetch", ["markers", "ios"])
@@ -427,6 +435,42 @@ async def test_a_first_stage_without_live_values_polls_up_front(
     assert not coordinator.first_poll_pending
     mock_comexio_api[-1].get_raw_config.assert_awaited_once()
     assert "gave no live values for the saved config" in caplog.text
+
+
+@pytest.mark.parametrize("answer", [(None, None), ValueError("not a number")], ids=["no-values", "unreadable-answer"])
+async def test_a_first_stage_that_gives_up_leaves_no_offline_extensions_behind(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict[str, Any],
+    answer: tuple[None, None] | Exception,
+) -> None:
+    seen: list[set[str] | None] = []
+    first_refresh = ComexioCoordinator.async_config_entry_first_refresh
+    live_states = api_returns["get_live_states"]
+
+    async def looking(coordinator: ComexioCoordinator) -> None:
+        seen.append(coordinator.offline_extensions)
+        mock_comexio_api[-1].get_live_states.side_effect = None
+        mock_comexio_api[-1].get_live_states.return_value = live_states
+        await first_refresh(coordinator)
+
+    start = ComexioCoordinator.async_start_from_saved_states
+
+    async def failing_read(coordinator: ComexioCoordinator) -> bool:
+        if isinstance(answer, Exception):
+            mock_comexio_api[-1].get_live_states.side_effect = answer
+        else:
+            mock_comexio_api[-1].get_live_states.return_value = answer
+        return await start(coordinator)
+
+    with (
+        patch.object(ComexioCoordinator, "async_start_from_saved_states", failing_read),
+        patch.object(ComexioCoordinator, "async_config_entry_first_refresh", looking),
+    ):
+        await _setup(hass, saved_entry)
+
+    assert seen == [None]
 
 
 @pytest.mark.logged_exception
@@ -522,6 +566,94 @@ async def test_the_repair_and_the_class_upload_wait_for_the_first_full_poll(
     assert target.await_count == (0 if pending else 1)
     coordinator.first_poll_pending = True
     await _finish(hass, first_poll_gate)
+
+
+@pytest.mark.logged_exception
+@pytest.mark.parametrize("outcome", [RuntimeError("reload broke"), False], ids=["raises", "refused"])
+async def test_a_reload_after_the_first_poll_that_does_not_happen_is_said_in_the_log(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    api_returns: dict[str, Any],
+    first_poll_gate: asyncio.Event,
+    caplog: pytest.LogCaptureFixture,
+    outcome: Exception | bool,
+) -> None:
+    config = copy.deepcopy(api_returns["get_raw_config"])
+    config["FubModules"]["2"]["8"] = {"Id": 8, "Name": "Neu", "Type": 1}
+    api_returns["get_raw_config"] = config
+    await _setup(hass, saved_entry)
+
+    mocked = AsyncMock(side_effect=outcome) if isinstance(outcome, Exception) else AsyncMock(return_value=outcome)
+    with patch.object(ComexioCoordinator, "async_reload_entry", mocked):
+        await _finish(hass, first_poll_gate)
+
+    mocked.assert_awaited_once()
+    expected = "Reloading after the first poll failed" if isinstance(outcome, Exception) else "did not reload"
+    assert expected in caplog.text
+
+
+@pytest.mark.logged_exception
+async def test_a_comparison_with_the_saved_config_that_fails_reloads_the_entry(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    first_poll_gate: asyncio.Event,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first = await _setup(hass, saved_entry)
+
+    with patch.object(ComexioCoordinator, "changed_entity_sources", side_effect=TypeError("unexpected shape")):
+        await _finish(hass, first_poll_gate)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert "Comparing the config with the saved one failed" in caplog.text
+    assert hass.data[DOMAIN][saved_entry.entry_id] is not first
+    assert not hass.data[DOMAIN][saved_entry.entry_id].first_poll_pending
+
+
+@pytest.mark.logged_exception
+@pytest.mark.parametrize(
+    ("target", "step"),
+    [
+        ("custom_components.comexio._start_comexio_checks", "Starting the checks"),
+        ("custom_components.comexio._async_cleanup_entities", "Cleaning up the entities"),
+    ],
+    ids=["checks", "cleanup"],
+)
+async def test_a_failing_later_step_is_said_in_the_log_and_the_entry_stays_loaded(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    first_poll_gate: asyncio.Event,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
+    step: str,
+) -> None:
+    await _setup(hass, saved_entry)
+
+    with patch(target, side_effect=RuntimeError("step broke")):
+        await _finish(hass, first_poll_gate)
+
+    assert f"{step} after the first poll failed" in caplog.text
+    assert saved_entry.state is ConfigEntryState.LOADED
+
+
+async def test_a_failing_first_poll_warns_once_for_the_whole_streak(
+    hass: HomeAssistant,
+    saved_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict[str, Any],
+    first_poll_gate: asyncio.Event,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _setup(hass, saved_entry)
+    api = mock_comexio_api[-1]
+    api.get_raw_config.side_effect = [{}, {}, {}, api_returns["get_raw_config"]]
+    caplog.set_level(logging.DEBUG, logger="custom_components.comexio")
+
+    with patch.object(coordinator_module, "FIRST_POLL_RETRY_SEC", 0):
+        await _finish(hass, first_poll_gate)
+
+    levels = [r.levelno for r in caplog.records if r.getMessage().count("The first poll failed")]
+    assert levels == [logging.WARNING, logging.DEBUG, logging.DEBUG]
 
 
 @pytest.mark.parametrize("sensor", [ComexioPlanChangedSensor, ComexioFunctionPlanCountSensor])

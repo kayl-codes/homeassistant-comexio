@@ -536,7 +536,13 @@ async def _async_finish_setup(hass: HomeAssistant, entry: ConfigEntry, coordinat
     before = coordinator.saved_config_data
     if before is None or not await coordinator.async_run_first_poll():
         return
-    if changed := coordinator.changed_entity_sources(before):
+    try:
+        changed = coordinator.changed_entity_sources(before)
+    except Exception:
+        # Unknown whether the entities are still right: the reload builds them from a fresh poll.
+        _LOGGER.exception("[%s] Comparing the config with the saved one failed", server_id)
+        changed = ["comparison failed"]
+    if changed:
         # The platforms were set up from the old config: a second setup, with the poll up front this time
         # (async_reload_entry marks it).
         _LOGGER.info(
@@ -553,10 +559,10 @@ async def _async_finish_setup(hass: HomeAssistant, entry: ConfigEntry, coordinat
         server_id, "Following the extension renames", _async_follow_extension_renames(coordinator)
     )
     await _async_finish_step(server_id, "Starting the checks", _async_start_checks(hass, entry, coordinator))
-    if renamed:
-        await _async_finish_step(
-            server_id, "Cleaning up the entities", _async_cleanup_entities(hass, entry, coordinator)
-        )
+    if not renamed:
+        _LOGGER.warning("[%s] Entities of removed Comexio items are not cleaned up until the next reload", server_id)
+        return
+    await _async_finish_step(server_id, "Cleaning up the entities", _async_cleanup_entities(hass, entry, coordinator))
 
 
 async def _async_finish_step(server_id: str, step: str, work: Awaitable[None]) -> bool:

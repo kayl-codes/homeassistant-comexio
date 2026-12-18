@@ -1,7 +1,9 @@
 """The "Update values" button reads the live values of markers, KNX objects and IOs once, without the full poll."""
 
 import asyncio
+import logging
 import re
+from unittest.mock import patch
 
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.config_entries import ConfigEntryState
@@ -13,8 +15,13 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.comexio.api import ComexioAPI
 from custom_components.comexio.const import (
+    CERTIFICATE_CHANGED_MSG,
     DOMAIN,
     LOGBOOK_ENTRY_EVENT,
+    LOGIN_ERROR_CERTIFICATE,
+    LOGIN_ERROR_CONNECTION,
+    LOGIN_ERROR_REJECTED,
+    LOGIN_REJECTED_MSG,
     VALUES_REFRESH_BLOCKED_MSG,
     VALUES_REFRESH_FAILED_MSG,
 )
@@ -242,6 +249,79 @@ async def test_no_second_read_when_the_login_does_not_work_either(
     api.get_live_states.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        (LOGIN_ERROR_REJECTED, LOGIN_REJECTED_MSG),
+        (LOGIN_ERROR_CERTIFICATE, CERTIFICATE_CHANGED_MSG),
+        (LOGIN_ERROR_CONNECTION, VALUES_REFRESH_FAILED_MSG),
+    ],
+    ids=["rejected", "certificate", "unreachable"],
+)
+async def test_a_login_that_does_not_work_says_why(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+    reason: str,
+    message: str,
+) -> None:
+    await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.get_live_states.return_value = (None, None)
+    api.login.return_value = False
+    api.last_login_error = reason
+
+    with pytest.raises(HomeAssistantError, match=re.escape(message)):
+        await _press(hass)
+
+
+async def test_no_second_read_when_a_sync_starts_during_the_login(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.get_live_states.reset_mock()
+    api.get_live_states.return_value = (None, None)
+
+    async def _login_while_a_sync_starts() -> bool:
+        await coordinator._sync_lock.acquire()
+        return True
+
+    api.login.side_effect = _login_while_a_sync_starts
+    try:
+        with pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_BLOCKED_MSG)):
+            await _press(hass)
+    finally:
+        coordinator._sync_lock.release()
+
+    api.get_live_states.assert_awaited_once()
+
+
+async def test_nothing_is_read_when_a_sync_starts_while_the_press_waits_for_the_read_lock(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_comexio_api: list[ComexioAPI],
+    api_returns: dict,
+) -> None:
+    coordinator = await _loaded(hass, mock_config_entry, api_returns)
+    api = mock_comexio_api[-1]
+    api.get_live_states.reset_mock()
+    # Free at the first look, taken by the second: what the look inside the lock is there for.
+    looks = iter([False, True])
+
+    with (
+        patch.object(coordinator, "_values_refresh_blocked", lambda: next(looks)),
+        pytest.raises(HomeAssistantError, match=re.escape(VALUES_REFRESH_BLOCKED_MSG)),
+    ):
+        await _press(hass)
+
+    api.get_live_states.assert_not_awaited()
+
+
 async def test_what_comexio_did_answer_is_applied_when_the_rest_failed(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -284,9 +364,11 @@ async def test_an_unexpected_error_ends_available_with_an_entry_in_the_activity_
     mock_config_entry: MockConfigEntry,
     mock_comexio_api: list[ComexioAPI],
     api_returns: dict,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     await _loaded(hass, mock_config_entry, api_returns)
     mock_comexio_api[-1].get_live_states.side_effect = RuntimeError("secret detail")
+    caplog.set_level(logging.ERROR, logger="custom_components.comexio")
     entries: list[dict] = []
     hass.bus.async_listen(LOGBOOK_ENTRY_EVENT, lambda event: entries.append(dict(event.data)))
 
@@ -297,6 +379,10 @@ async def test_an_unexpected_error_ends_available_with_an_entry_in_the_activity_
     assert "secret detail" not in str(raised.value)  # the class only, never the error text
     assert hass.states.get(BUTTON).state != STATE_UNAVAILABLE
     assert [entry["message"] for entry in entries] == ["Update values failed: RuntimeError"]
+    # "see the log" must be true: the traceback is there.
+    (logged,) = [r for r in caplog.records if "Updating the values failed" in r.getMessage()]
+    assert logged.exc_info is not None
+    assert logged.exc_info[0] is RuntimeError
 
 
 async def test_nothing_is_read_while_the_setup_runs_from_the_saved_config_only(

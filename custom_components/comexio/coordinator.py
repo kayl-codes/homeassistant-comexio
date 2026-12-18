@@ -85,6 +85,7 @@ from .const import (
     CASCADE_POST_RESTART_SETTLE_SEC,
     CASCADE_POST_STOP_WAIT_SEC,
     CASCADE_RECOVERY_DROP_PCT,
+    CERTIFICATE_CHANGED_MSG,
     CONF_API_PASSWORD,
     CONF_API_USERNAME,
     CONF_BUS_WATCHDOG_AUTO_REBOOT,
@@ -173,8 +174,10 @@ from .const import (
     ISSUE_WEBHOOK_COMMANDS_STUCK,
     ISSUE_WEBHOOK_RESTART,
     KNX_DPT_AUTOTAG_MAX_RETRIES,
+    LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_CONNECTION,
     LOGIN_ERROR_REJECTED,
+    LOGIN_REJECTED_MSG,
     MARKER_READ_ONLY_SUFFIX,
     ONEWIRE_DATA_KEY,
     ONEWIRE_PENDING_VALUES_MAX,
@@ -6168,12 +6171,29 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reads only the saved config because Comexio presents another certificate than the pinned one."""
         return self.started_from_saved_config or self._poll_or_write_running()
 
+    async def _async_read_refreshed_values(self) -> str | None:
+        """The read of "Update values", once more after a new login. None when Comexio answered, else why not."""
+        if await self._async_apply_saved_live_states(self.data, keep_known=True):
+            return None
+        # The live read does not log in, and the last poll may be long ago: a lapsed admin session (login()
+        # leaves a working one alone) is the likeliest cause, so read once more.
+        if not await self.api.login():
+            reasons = {LOGIN_ERROR_REJECTED: LOGIN_REJECTED_MSG, LOGIN_ERROR_CERTIFICATE: CERTIFICATE_CHANGED_MSG}
+            return reasons.get(self.api.last_login_error, VALUES_REFRESH_FAILED_MSG)
+        # A sync, restore or full poll may have started during the login.
+        if self._values_refresh_blocked():
+            return VALUES_REFRESH_BLOCKED_MSG
+        if await self._async_apply_saved_live_states(self.data, keep_known=True):
+            return None
+        return VALUES_REFRESH_FAILED_MSG
+
     async def async_refresh_live_values(self) -> dict[str, int]:
         """Read the live values of markers, KNX objects and IOs once, without scraping the config ("Update values").
 
         The count of each kind that is shown. Raises HomeAssistantError when nothing can be read now
-        (VALUES_REFRESH_BLOCKED_MSG, also while another press is reading) or Comexio gave no values
-        (VALUES_REFRESH_FAILED_MSG; what Comexio did answer is applied, the rest keeps its last value).
+        (VALUES_REFRESH_BLOCKED_MSG, also while another press is reading), Comexio refused the new login or
+        gave no values (VALUES_REFRESH_FAILED_MSG). What Comexio did answer is applied, the rest keeps its last
+        value.
         """
         if not self.data or self._values_refresh_blocked() or self._values_refresh_lock.locked():
             raise HomeAssistantError(VALUES_REFRESH_BLOCKED_MSG)
@@ -6186,18 +6206,14 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._webhook_updated_io_ids.clear()
             self._webhook_updated_knx_ids.clear()
             try:
-                answered = await self._async_apply_saved_live_states(self.data, keep_known=True)
-                if not answered and await self.api.login():
-                    # The live read does not log in, and the last poll may be long ago: a lapsed admin session
-                    # (login() leaves a working one alone) is the likeliest cause, so read once more.
-                    answered = await self._async_apply_saved_live_states(self.data, keep_known=True)
+                failure = await self._async_read_refreshed_values()
             except _PollMetAnotherCertificate as err:
                 raise HomeAssistantError(str(err)) from err
             # Also after a half answer: what was read is in the data already and goes to the entities.
             self._async_publish_pushed_value()
             self.schedule_plan_preview_refresh()
-            if not answered:
-                raise HomeAssistantError(VALUES_REFRESH_FAILED_MSG)
+            if failure:
+                raise HomeAssistantError(failure)
             return {
                 "markers": len(self.data["markers"]),
                 "knx": len(self.data["knx"]),

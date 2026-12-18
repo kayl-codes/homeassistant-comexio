@@ -481,6 +481,17 @@ def test_the_range_check_is_skipped_when_a_sync_or_restore_starts_during_the_res
     assert caplog.text.count("skipping Web-IO range check") == 1
 
 
+def test_the_range_check_waits_for_the_first_poll() -> None:
+    """The data may still be the saved config's: nothing is resolved or corrected from it."""
+    coordinator = _range_tick_coordinator()
+    coordinator.first_poll_pending = True
+
+    result = asyncio.run(coordinator._async_webio_range_check_tick())
+
+    assert result[RANGE_CHECK_SKIPPED] == 1
+    coordinator.async_webhook_target.assert_not_awaited()
+
+
 def test_the_range_check_is_skipped_when_the_entry_unloads_during_the_resolve() -> None:
     """No correction is written once the shutdown began."""
     coordinator = _range_tick_coordinator()
