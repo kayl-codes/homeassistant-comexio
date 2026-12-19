@@ -83,6 +83,7 @@ class _Comexio:
         self.readings = list(readings) or [(OLD, True)]
         self.reads = 0
         self.running = False  # what the check before the start sees
+        self.info = ""  # Comexio's progress text
         self.session_is_gone = False
         self.last_login_error: str | None = None
         self.login = AsyncMock(return_value=True)
@@ -99,7 +100,7 @@ class _Comexio:
         return version
 
     async def os_update_status(self) -> OsUpdateStatus:
-        return OsUpdateStatus(running=self.running, info="")
+        return OsUpdateStatus(running=self.running, info=self.info)
 
     def met_the_closed_session(self, err: RuntimeError) -> bool:
         return str(err) == "Session is closed"
@@ -1286,3 +1287,58 @@ async def test_each_kind_of_error_of_an_outage_is_logged_once_on_one_short_line(
     assert "\n" not in lines[0]
     assert len(lines[0]) < 320
     assert "ComexioDataError" in lines[1]
+
+
+@_sync
+async def test_comexios_progress_text_is_shown_and_logged_once_per_change(
+    states: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = _Comexio((OLD, True))
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    follower = install._OsUpdateFollower(coordinator, NEW)
+
+    with caplog.at_level(logging.INFO, logger=install.__name__):
+        api.info = "Unpacking  the\nimage"
+        assert await follower._async_step(0) is None
+        assert await follower._async_step(1) is None  # the same text again: nothing to tell
+        api.info = ""
+        assert await follower._async_step(2) is None  # no text: the last one stays
+        assert hint.message == "Unpacking the image"
+        api.info = "Installing"
+        assert await follower._async_step(3) is None
+
+    assert hint.message == "Installing"
+    assert [r.getMessage() for r in caplog.records if "reports during" in r.getMessage()] == [
+        f"[{SERVER}] Comexio reports during the OS update: Unpacking the image",
+        f"[{SERVER}] Comexio reports during the OS update: Installing",
+    ]
+
+
+@_sync
+async def test_the_progress_text_is_logged_at_info_only_for_the_first_changes(
+    states: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "OS_UPDATE_INFO_LOG_MAX", 2)
+    api = _Comexio((OLD, True))
+    follower = install._OsUpdateFollower(await _coordinator(api, states), NEW)
+
+    with caplog.at_level(logging.DEBUG, logger=install.__name__):
+        for step in range(4):
+            api.info = f"Step {step}"
+            await follower._async_step(step)
+
+    levels = [r.levelno for r in caplog.records if "reports during" in r.getMessage()]
+    assert levels == [logging.INFO, logging.INFO, logging.DEBUG, logging.DEBUG]
+
+
+@_sync
+async def test_the_progress_text_goes_with_the_installation(states: Any, notification: Any) -> None:
+    api = _Comexio((OLD, True), (NEW, False))
+    api.info = "Installing"
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+
+    await _install(coordinator)
+
+    assert hint.message is None  # the end clears it, so the next installation starts without the old text

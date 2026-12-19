@@ -40,6 +40,7 @@ from .const import (
     LOGIN_ERROR_REJECTED,
     OS_UPDATE_FOLLOW_INTERVAL_SEC,
     OS_UPDATE_IDLE_GIVE_UP_SEC,
+    OS_UPDATE_INFO_LOG_MAX,
     OS_UPDATE_PROGRESS_RESTARTING,
     OS_UPDATE_PROGRESS_STARTED,
     OS_UPDATE_TIMEOUT_SEC,
@@ -408,6 +409,8 @@ class _OsUpdateFollower:
         self._noted_errors: set[type[ComexioError]] = set()
         # Comexio answers with a certificate other than the pinned one: what a finished update usually brings.
         self._certificate_pending = False
+        self._last_info = ""  # Comexio's progress text as last shown
+        self._info_changes = 0
 
     async def async_wait(self) -> str:
         loop = asyncio.get_running_loop()
@@ -449,6 +452,7 @@ class _OsUpdateFollower:
         self._last_error = None
         self._certificate_pending = False
         self._noted_errors.clear()  # the next outage is logged again
+        self._note_info(status.info)
         # A version alone is not the end while the installation still runs and no restart was seen.
         if self._reached(version) and (self._restarting or not status.running):
             return END_DONE
@@ -477,6 +481,20 @@ class _OsUpdateFollower:
         self._last_error = err
         self._note_restarting(err)
         return None
+
+    def _note_info(self, info: str) -> None:
+        """Show and log Comexio's progress text when it changes; an empty one keeps the last."""
+        if not (text := one_line(info)) or text == self._last_info:
+            return
+        self._last_info = text
+        self._info_changes += 1
+        _LOGGER.log(
+            logging.INFO if self._info_changes <= OS_UPDATE_INFO_LOG_MAX else logging.DEBUG,
+            "[%s] Comexio reports during the OS update: %s",
+            self._coordinator.server_id,
+            text,
+        )
+        self._coordinator.os_update_hint.show_message(text)
 
     def _wait_for_certificate(self) -> None:
         """Comexio is up again with another certificate: no end, the pin is replaced meanwhile.

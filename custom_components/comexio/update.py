@@ -14,6 +14,7 @@ from .const import (
     BASE_EXTENSION_NAME,
     CONF_INCLUDE_OFFLINE_EXTENSIONS,
     DOMAIN,
+    OS_UPDATE_MESSAGE_ATTRIBUTE,
     OS_UPDATE_RELEASE_URL,
     extension_device_name,
     extension_firmware_object_id,
@@ -211,6 +212,14 @@ class ComexioOsUpdate(ComexioStableEntityIdMixin, UpdateEntity):
     def update_percentage(self) -> int | None:
         hint = self.coordinator.os_update_hint
         return hint.percentage if hint.installing else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str] | None:
+        """Comexio's own progress text while it installs, once it has said anything."""
+        hint = self.coordinator.os_update_hint
+        if hint.installing and hint.message:
+            return {OS_UPDATE_MESSAGE_ATTRIBUTE: hint.message}
+        return None
 
     async def async_release_notes(self) -> str | None:
         return self.coordinator.os_update_hint.release_notes

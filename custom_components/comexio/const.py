@@ -969,6 +969,11 @@ OS_UPDATE_IDLE_GIVE_UP_SEC = 300
 # The progress the entity shows: Comexio took the job / Comexio does not answer (it restarts). 100 % is the end.
 OS_UPDATE_PROGRESS_STARTED = 25
 OS_UPDATE_PROGRESS_RESTARTING = 50
+# Comexio's own progress text during an installation: shown as this attribute of the update entity, and logged at
+# INFO for the first OS_UPDATE_INFO_LOG_MAX changes of one installation (debug after that, a text with a counter in it
+# must not flood the log).
+OS_UPDATE_MESSAGE_ATTRIBUTE = "installation_message"
+OS_UPDATE_INFO_LOG_MAX = 20
 OS_UPDATE_RELEASE_URL = "https://www.comexio.com/firmware-download/"
 
 # The configuration backup that the update entity's "Backup" choice takes before the OS update starts
