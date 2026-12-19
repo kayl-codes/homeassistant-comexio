@@ -22,6 +22,7 @@ from custom_components.comexio.const import OS_UPDATE_PROGRESS_STARTED, os_updat
 from custom_components.comexio.os_update_hint import OsUpdateHint
 from custom_components.comexio.os_update_install import (
     START_ALREADY_RUNNING,
+    START_BACKUP_FAILED,
     START_BUSY,
     START_CHANGED,
     START_FAILURES,
@@ -108,7 +109,10 @@ def test_the_entity_can_install_show_progress_and_notes() -> None:
     entity, _hint = _entity()
 
     assert entity.supported_features == (
-        UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS | UpdateEntityFeature.RELEASE_NOTES
+        UpdateEntityFeature.INSTALL
+        | UpdateEntityFeature.PROGRESS
+        | UpdateEntityFeature.BACKUP
+        | UpdateEntityFeature.RELEASE_NOTES
     )
     assert len(entity._attr_release_summary) <= 255
 
@@ -149,7 +153,31 @@ async def test_install_answers_every_reason(reason: str, fails: bool) -> None:
         else:
             await entity.async_install(None, False)
 
-    start.assert_awaited_once_with(entity.hass, entity.coordinator, NEW)
+    start.assert_awaited_once_with(entity.hass, entity.coordinator, NEW, backup=False)
+
+
+@_sync
+async def test_install_passes_the_backup_choice_on() -> None:
+    entity, hint = _entity()
+    await _check(hint, NEW)
+    start = AsyncMock(return_value=START_SENT)
+
+    with patch.object(update_module, "async_start_os_update", start):
+        await entity.async_install(None, True)
+
+    start.assert_awaited_once_with(entity.hass, entity.coordinator, NEW, backup=True)
+
+
+@_sync
+async def test_a_failed_backup_is_an_error_of_the_install() -> None:
+    entity, hint = _entity()
+    await _check(hint, NEW)
+    start = AsyncMock(return_value=START_BACKUP_FAILED)
+
+    with patch.object(update_module, "async_start_os_update", start), pytest.raises(HomeAssistantError) as raised:
+        await entity.async_install(None, True)
+
+    assert str(raised.value) == START_FAILURES[START_BACKUP_FAILED]
 
 
 @_sync
@@ -161,7 +189,7 @@ async def test_install_starts_the_version_it_was_asked_for() -> None:
     with patch.object(update_module, "async_start_os_update", start), pytest.raises(HomeAssistantError):
         await entity.async_install("11.1.4", False)
 
-    start.assert_awaited_once_with(entity.hass, entity.coordinator, "11.1.4")
+    start.assert_awaited_once_with(entity.hass, entity.coordinator, "11.1.4", backup=False)
 
 
 @_sync

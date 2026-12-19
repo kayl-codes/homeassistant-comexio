@@ -884,11 +884,11 @@ def test_a_missing_quickbus_or_knx_id_is_logged_under_the_name_of_its_kind(
     assert "odd" not in caplog.text
 
 
-@pytest.mark.parametrize("failing", ["saved", "security", "session"])
+@pytest.mark.parametrize("failing", ["saved", "security", "backup", "session"])
 def test_removing_the_entry_drops_every_later_store_even_when_an_earlier_one_fails(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """(dg #279) The secret, the ledger and the saved admin session must not stay on disk behind a failed delete."""
+    """(dg #279) No store (secret, ledger, backup record, admin session) may stay on disk behind a failed delete."""
     removed: list[str] = []
 
     def store(name: str) -> MagicMock:
@@ -901,6 +901,7 @@ def test_removing_the_entry_drops_every_later_store_even_when_an_earlier_one_fai
 
     monkeypatch.setattr(comexio_init, "saved_config_store", lambda *_: store("saved"))
     monkeypatch.setattr(comexio_init, "webhook_security_store", lambda *_: store("security"))
+    monkeypatch.setattr(comexio_init, "config_backup_store", lambda *_: store("backup"))
     monkeypatch.setattr(comexio_init, "session_cookie_store", lambda *_: store("session"))
     monkeypatch.setattr(comexio_init, "plan_preview_store", lambda *_: store("preview"))
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
@@ -910,7 +911,7 @@ def test_removing_the_entry_drops_every_later_store_even_when_an_earlier_one_fai
     with pytest.raises(OSError, match=failing):
         _run(removal)
 
-    assert removed == ["saved", "security", "session", "preview"]
+    assert removed == ["saved", "security", "backup", "session", "preview"]
 
 
 def test_a_refused_webhook_id_is_warned_once_and_never_shown(

@@ -24,7 +24,9 @@ from custom_components import comexio as comexio_integration
 from custom_components.comexio import button, os_update_hint as hint_module, os_update_install as install
 from custom_components.comexio.api import ComexioAPI
 from custom_components.comexio.const import (
+    CONF_CONFIG_BACKUP_DIRECTORY,
     CONF_ENABLE_NOTIFICATIONS,
+    CONFIG_BACKUP_MAX_COUNT_DEFAULT,
     LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_REJECTED,
     OS_UPDATE_PROGRESS_RESTARTING,
@@ -234,11 +236,6 @@ def _bug() -> Exception:
     ("reading", "end"),
     [
         pytest.param((OLD, False), install.END_NOT_INSTALLED, id="installs nothing"),
-        pytest.param(
-            ComexioCertificateMismatchError("other", expected="a", actual="b"),
-            install.END_CERTIFICATE,
-            id="another certificate",
-        ),
         pytest.param(_bug(), install.END_ERROR, id="unexpected error"),
         pytest.param(RuntimeError("something else"), install.END_ERROR, id="another RuntimeError"),
     ],
@@ -440,6 +437,172 @@ async def test_a_start_that_fails_keeps_the_offer_and_releases_the_lock(
     assert not _shown(states)
     assert coordinator.os_update_hint.offered == NEW
     _assert_released(coordinator)
+
+
+def _with_backup(coordinator: Any, *, data: bytes = b"password=hunter2") -> Any:
+    """Give the coordinator what a backup uses: the option values, the API call and the record keeper."""
+    coordinator.hass = HASS
+    coordinator.config_entry.data = {}
+    coordinator.config_entry.options = {CONF_CONFIG_BACKUP_DIRECTORY: "/config/comexio_backups"}
+    coordinator.api.download_configuration = AsyncMock(return_value=data)
+    coordinator.config_backup = SimpleNamespace(async_take=AsyncMock())
+    return coordinator
+
+
+@_sync
+async def test_a_backup_is_taken_before_the_start(states: Any, notification: Any) -> None:
+    api = _Comexio((NEW, False))
+    coordinator = _with_backup(await _coordinator(api, states))
+    order: list[str] = []
+    coordinator.api.download_configuration.side_effect = lambda: order.append("download") or b"x"
+    coordinator.config_backup.async_take.side_effect = lambda *_a, **_k: order.append("write")
+    api.start_os_update.side_effect = lambda: order.append("start")
+
+    reason = await install.async_start_os_update(HASS, coordinator, NEW, backup=True)
+    await asyncio.gather(*coordinator.tasks)
+
+    assert reason == install.START_SENT
+    assert order == ["download", "write", "start"]
+    kwargs = coordinator.config_backup.async_take.call_args.kwargs
+    assert kwargs["directory"] == "/config/comexio_backups"
+    assert kwargs["max_count"] == CONFIG_BACKUP_MAX_COUNT_DEFAULT
+    assert kwargs["version"] == OLD  # the version that is installed now, not the offered one
+
+
+@_sync
+async def test_without_the_choice_no_backup_is_taken(states: Any, notification: Any) -> None:
+    api = _Comexio((NEW, False))
+    coordinator = _with_backup(await _coordinator(api, states))
+
+    assert await _install(coordinator) == install.START_SENT
+
+    coordinator.api.download_configuration.assert_not_awaited()
+    coordinator.config_backup.async_take.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ComexioConnectionError("down"),
+        ComexioDataError("too big"),
+        PermissionError("backup_directory_not_allowed"),
+        OSError("disk full"),
+        ValueError("bug"),
+    ],
+)
+@_sync
+async def test_a_failed_backup_means_no_start_and_a_free_lock(
+    states: Any, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = _Comexio()
+    coordinator = _with_backup(await _coordinator(api, states), data=b"password=hunter2")
+    coordinator.api.download_configuration.side_effect = failure
+    coordinator.config_backup.async_take.side_effect = failure
+
+    with caplog.at_level(logging.DEBUG):
+        reason = await install.async_start_os_update(HASS, coordinator, NEW, backup=True)
+    await asyncio.gather(*coordinator.tasks)
+
+    assert reason == install.START_BACKUP_FAILED
+    api.start_os_update.assert_not_awaited()
+    assert api.reads == 0  # nothing to follow
+    assert coordinator.os_update_hint.offered == NEW
+    assert "hunter2" not in caplog.text
+    _assert_released(coordinator)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected", "absent"),
+    [
+        (PermissionError(13, "Permission denied", "/secret/place/x.tmp"), "PermissionError: Permission denied", None),
+        (ValueError("/secret/place/x.tmp password=hunter2"), "ValueError", "hunter2"),
+        (ComexioDataError("/secret/place/x.tmp"), "ComexioDataError", None),
+    ],
+)
+@_sync
+async def test_the_log_of_a_failed_backup_names_no_path(
+    states: Any, failure: Exception, expected: str, absent: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    coordinator = _with_backup(await _coordinator(_Comexio(), states))
+    coordinator.config_backup.async_take.side_effect = failure
+
+    with caplog.at_level(logging.DEBUG):
+        reason = await install.async_start_os_update(HASS, coordinator, NEW, backup=True)
+    await asyncio.gather(*coordinator.tasks)
+
+    assert reason == install.START_BACKUP_FAILED
+    assert expected in caplog.text
+    assert "secret/place" not in caplog.text
+    assert "hunter2" not in caplog.text
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_a_write_that_hangs_is_given_up_on_and_nothing_is_started(
+    states: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = _Comexio()
+    coordinator = _with_backup(await _coordinator(api, states))
+
+    async def hangs(*_args: Any, **_kwargs: Any) -> None:
+        await asyncio.Event().wait()
+
+    coordinator.config_backup.async_take.side_effect = hangs
+    monkeypatch.setattr(install, "CONFIG_BACKUP_WRITE_TIMEOUT_SEC", 0.01)
+
+    with caplog.at_level(logging.WARNING, logger=install.__name__):
+        async with asyncio.timeout(5):  # without the limit this would hang instead of failing
+            reason = await install.async_start_os_update(HASS, coordinator, NEW, backup=True)
+            await asyncio.gather(*coordinator.tasks)
+
+    assert reason == install.START_BACKUP_FAILED
+    api.start_os_update.assert_not_awaited()
+    assert "TimeoutError" in caplog.text
+    assert "may still be written" in caplog.text
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_a_task_cut_off_during_the_backup_says_that_nothing_was_sent(
+    states: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = _Comexio()
+    coordinator = _with_backup(await _coordinator(api, states))
+    reached = asyncio.Event()
+
+    async def hangs(*_args: Any, **_kwargs: Any) -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    coordinator.config_backup.async_take.side_effect = hangs
+    dialog = asyncio.create_task(install.async_start_os_update(HASS, coordinator, NEW, backup=True))
+    await reached.wait()
+
+    with caplog.at_level(logging.WARNING, logger=install.__name__):
+        coordinator.tasks[0].cancel()
+        await asyncio.gather(*coordinator.tasks, return_exceptions=True)
+
+    assert await dialog == install.START_NOT_SENT
+    assert "before its start; nothing was sent" in caplog.text
+    assert "may have been sent" not in caplog.text
+    api.start_os_update.assert_not_awaited()
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_a_failed_write_after_the_download_means_no_start(states: Any) -> None:
+    api = _Comexio()
+    coordinator = _with_backup(await _coordinator(api, states))
+    coordinator.config_backup.async_take.side_effect = OSError("disk full")
+
+    assert await install.async_start_os_update(HASS, coordinator, NEW, backup=True) == install.START_BACKUP_FAILED
+
+    api.start_os_update.assert_not_awaited()
+    _assert_released(coordinator)
+
+
+def test_a_failed_backup_has_an_error_text() -> None:
+    assert install.START_BACKUP_FAILED in install.START_FAILURES
 
 
 @_sync
@@ -771,22 +934,106 @@ async def test_without_an_offer_the_state_is_not_asked(states: Any) -> None:
     api.os_update_status.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("login_error", "end"),
-    [(LOGIN_ERROR_CERTIFICATE, install.END_CERTIFICATE), (LOGIN_ERROR_REJECTED, install.END_LOGIN_REFUSED)],
-)
 @_sync
-async def test_a_login_that_cannot_work_ends_the_following(
-    states: Any, notification: Any, login_error: str, end: str
-) -> None:
+async def test_a_refused_login_ends_the_following(states: Any, notification: Any) -> None:
     api = _Comexio(ComexioAuthenticationError("lapsed"))
-    api.last_login_error = login_error
+    api.last_login_error = LOGIN_ERROR_REJECTED
     coordinator = await _coordinator(api, states)
 
     await _install(coordinator)
 
     assert api.reads == 1
-    _assert_offered_again(coordinator, states, notification, install._FAILURES[end])
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_LOGIN_REFUSED])
+
+
+def _other_certificate_reading() -> Exception:
+    return ComexioCertificateMismatchError("other", expected="a", actual="b")
+
+
+def _other_certificate_at_login(api: _Comexio) -> Exception:
+    api.last_login_error = LOGIN_ERROR_CERTIFICATE
+    return ComexioAuthenticationError("lapsed")
+
+
+@pytest.mark.parametrize("at_login", [False, True], ids=["on a reading", "at the login"])
+@_sync
+async def test_another_certificate_after_the_restart_does_not_end_the_following(
+    states: Any, notification: Any, caplog: pytest.LogCaptureFixture, at_login: bool
+) -> None:
+    # A finished installation usually brings a new certificate: the follower waits until it is accepted.
+    api = _Comexio()
+    refused = functools.partial(_other_certificate_at_login, api) if at_login else _other_certificate_reading
+    api.readings = [ComexioConnectionError("restarting"), refused, refused, refused, (NEW, False)]
+    coordinator = await _coordinator(api, states)
+
+    with caplog.at_level(logging.INFO, logger=install.__name__):
+        await _install(coordinator)
+
+    assert api.reads == 5
+    assert caplog.text.count("waiting for it to be accepted") == 1
+    assert "finished" in notification.call_args.kwargs["title"]
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_the_certificate_that_is_accepted_by_a_reload_ends_the_following_quietly(
+    states: Any, notification: Any
+) -> None:
+    # The rule of certificate_auto_accept.py pins the certificate and reloads the entry: the following is over.
+    api = _Comexio()
+    coordinator = await _coordinator(api, states)
+
+    def reload() -> Exception:
+        coordinator.unloading = True
+        return _other_certificate_reading()
+
+    api.readings = [ComexioConnectionError("restarting"), _other_certificate_reading, reload]
+
+    await _install(coordinator)
+
+    notification.assert_not_called()
+    coordinator.async_request_refresh.assert_not_awaited()
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_a_certificate_that_is_never_accepted_ends_as_that_when_the_time_is_up(
+    states: Any, notification: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "OS_UPDATE_TIMEOUT_SEC", 0.05)
+    api = _Comexio(_other_certificate_reading)
+    coordinator = await _coordinator(api, states)
+
+    await _install(coordinator)
+
+    assert api.reads > 1  # it kept reading until the time was up
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_CERTIFICATE])
+    assert "Settings > Repairs" in notification.call_args.args[1]
+
+
+@_sync
+async def test_another_outage_after_the_certificate_ends_as_a_timeout(
+    states: Any, notification: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "OS_UPDATE_TIMEOUT_SEC", 0.05)
+    coordinator = await _coordinator(_Comexio(_other_certificate_reading, ComexioConnectionError("restarting")), states)
+
+    await _install(coordinator)
+
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_TIMEOUT])
+
+
+@_sync
+async def test_a_certificate_that_was_accepted_again_is_no_longer_waited_for(
+    states: Any, notification: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The mismatch is over after one good reading; an installation that then runs out of time ends as a timeout.
+    monkeypatch.setattr(install, "OS_UPDATE_TIMEOUT_SEC", 0.05)
+    coordinator = await _coordinator(_Comexio(_other_certificate_reading, (OLD, True)), states)
+
+    await _install(coordinator)
+
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_TIMEOUT])
 
 
 @_sync

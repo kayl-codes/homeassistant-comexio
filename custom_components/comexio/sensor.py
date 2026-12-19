@@ -62,6 +62,7 @@ from .const import (
     MarkerKind,
     bus_load_signal,
     certificate_check_signal,
+    config_backup_signal,
     function_plan_ids,
     function_plan_info,
     function_plan_run_state_unique_id,
@@ -94,6 +95,9 @@ ATTR_PINNED_AT = "pinned_at"
 ATTR_PRESENTED_FINGERPRINT = "presented_fingerprint"
 # Attribute of ComexioCertificateExpirySensor: the start of the pinned certificate's validity period.
 ATTR_VALID_FROM = "valid_from"
+ATTR_BACKUP_PATH = "path"
+ATTR_BACKUP_SIZE = "size"
+ATTR_BACKUP_VERSION = "version"
 # The keys of the dates kept over a restart (extra_restore_state_data and _restore); old data in the restore cache.
 STORED_FINGERPRINT = "fingerprint"
 STORED_VALID_FROM = "not_valid_before"
@@ -204,6 +208,7 @@ def _server_sensors(coordinator: ComexioCoordinator, entry: ConfigEntry) -> list
         ComexioLastBootSensor(coordinator, server_id),
         ComexioConnectionSensor(coordinator, server_id),
         ComexioApiWriteErrorsSensor(coordinator, server_id),
+        ComexioConfigBackupSensor(coordinator, server_id),
     ]
     if CONF_CERTIFICATE_FINGERPRINT in entry.data:
         sensors.append(ComexioCertificateExpirySensor(coordinator, server_id))
@@ -1008,6 +1013,52 @@ class ComexioApiWriteErrorsSensor(ComexioStableEntityIdMixin, SensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self.coordinator.api.write_stats.add_listener(self.async_write_ha_state))
+
+
+class ComexioConfigBackupSensor(ComexioStableEntityIdMixin, SensorEntity):
+    """Diagnostic sensor: when Comexio's configuration was last saved from the OS update dialog, and where.
+
+    The state is the moment of the backup; the attributes name the file (`path`), its `size` in bytes and the
+    Comexio OS `version` that ran when it was taken. The record is kept across restarts (config_backup.py), the
+    files themselves belong to the user. Unknown until the first backup. Not a CoordinatorEntity: a backup is taken
+    between polls, so it follows the dispatcher signal of the record.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:content-save-outline"
+    _attr_translation_key = "config_backup"
+    _unrecorded_attributes = frozenset({ATTR_BACKUP_PATH})
+
+    def __init__(self, coordinator: ComexioCoordinator, server_id: str) -> None:
+        self.coordinator = coordinator
+        self._attr_unique_id = f"comexio_{server_id}_config_backup"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return hub_device_info(self.coordinator)
+
+    @property
+    def native_value(self) -> datetime | None:
+        last = self.coordinator.config_backup.last
+        return last.taken_at if last else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if (last := self.coordinator.config_backup.last) is None:
+            return None
+        return {ATTR_BACKUP_PATH: last.path, ATTR_BACKUP_SIZE: last.size, ATTR_BACKUP_VERSION: last.version}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        await self.coordinator.config_backup.async_load()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, config_backup_signal(self.coordinator.server_id), self.async_write_ha_state
+            )
+        )
 
 
 class ComexioExtensionCountSensor(CoordinatorEntity[ComexioCoordinator], SensorEntity):
