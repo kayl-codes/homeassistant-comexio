@@ -884,31 +884,33 @@ def test_a_missing_quickbus_or_knx_id_is_logged_under_the_name_of_its_kind(
     assert "odd" not in caplog.text
 
 
-def test_removing_the_entry_drops_the_webhook_store_even_when_the_saved_config_store_fails(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failing", ["saved", "security", "session"])
+def test_removing_the_entry_drops_every_later_store_even_when_an_earlier_one_fails(
+    monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """(Sourcery, dg #279) The secret and the ledger must not stay on disk behind a failed delete."""
+    """(dg #279) The secret, the ledger and the saved admin session must not stay on disk behind a failed delete."""
     removed: list[str] = []
 
-    def store(name: str, fails: bool = False) -> MagicMock:
+    def store(name: str) -> MagicMock:
         async def remove() -> None:
             removed.append(name)
-            if fails:
+            if name == failing:
                 raise OSError(name)
 
         return MagicMock(async_remove=remove)
 
-    monkeypatch.setattr(comexio_init, "saved_config_store", lambda *_: store("saved", fails=True))
+    monkeypatch.setattr(comexio_init, "saved_config_store", lambda *_: store("saved"))
     monkeypatch.setattr(comexio_init, "webhook_security_store", lambda *_: store("security"))
+    monkeypatch.setattr(comexio_init, "session_cookie_store", lambda *_: store("session"))
     monkeypatch.setattr(comexio_init, "plan_preview_store", lambda *_: store("preview"))
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", lambda *_: None)
     removal = comexio_init.async_remove_entry(MagicMock(), MagicMock(entry_id="e1", data={}))
 
-    with pytest.raises(OSError, match="saved"):
+    with pytest.raises(OSError, match=failing):
         _run(removal)
 
-    assert removed == ["saved", "security", "preview"]
+    assert removed == ["saved", "security", "session", "preview"]
 
 
 def test_a_refused_webhook_id_is_warned_once_and_never_shown(

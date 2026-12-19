@@ -92,6 +92,7 @@ from .orphaned_statistics import find_unit_mismatches, legacy_statistic_prefixes
 from .reference_monitor import async_integration_version
 from .repairs import count_referencing_automations_and_scripts
 from .services import async_setup_services
+from .session_cookie import SessionKeeper, session_cookie_store
 from .unsupported_ios import io_has_entity, io_platform, unsupported_io_issue_id
 from .webhook_security import WebhookSecurity, legacy_webhook_id, webhook_security_store
 
@@ -373,6 +374,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Every Web-IO command gets a webhook id of its own (dg); the builders need the secret before the first poll.
     security = await _async_load_webhook_security(hass, entry, api, server_id)
     api.webhook_security = security
+    # The admin session of the last run: the first login asks Comexio whether it still holds (about 0.1 s) instead
+    # of the full RSA login (about 4.7 s). A write the delayed save still holds is flushed at unload.
+    keeper = SessionKeeper(hass, entry.entry_id)
+    await keeper.async_load()
+    api.session_keeper = keeper
+    entry.async_on_unload(keeper.async_flush)
 
     # Initialize Coordinator (passes config_entry to base class, sets api.config_entry and server_id)
     coordinator = ComexioCoordinator(hass, api, entry)
@@ -1387,9 +1394,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     finally:
         try:
             try:
-                await saved_config_store(hass, entry.entry_id).async_remove()
+                try:
+                    await saved_config_store(hass, entry.entry_id).async_remove()
+                finally:
+                    await webhook_security_store(hass, entry.entry_id).async_remove()
             finally:
-                await webhook_security_store(hass, entry.entry_id).async_remove()
+                await session_cookie_store(hass, entry.entry_id).async_remove()
         finally:
             await plan_preview_store(hass, entry.entry_id).async_remove()
 
