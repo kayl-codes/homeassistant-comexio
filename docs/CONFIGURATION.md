@@ -108,6 +108,10 @@ Open via the **⚙️ icon** on the integration entry. Contains non-credential o
 | **Function plan watchdog: push to** | Notify services that get a push when a watched plan stops or is deleted, and an urgent push when Comexio presents another TLS certificate. See [Function plan watchdog](../README.md#function-plan-watchdog). |
 | **Function plan watchdog: also watch user plans** | User plans that should always run; they get the same repair, problem sensor and push as the HA plans. |
 
+The sensor "Last configuration backup" (diagnostic) shows the time of the last backup; its attributes hold the path, the size and the Comexio OS version the backup was taken from:
+
+<img src="assets/ui/config_backup_sensor_de.png" width="420">
+
 ---
 
 ## 4. Reconfigure Connection
@@ -277,6 +281,10 @@ Der Eintrag zeigt Instanzname, IP-Adresse, Geräteanzahl und Entitätenanzahl. D
 | **Bus-Auslastungs-Watchdog aktivieren** / **Automatischen Comexio-Neustart erlauben** | Bei anhaltend steigender Busauslastung die von HA verwalteten Cluster-Pläne neu starten. Die Neustart-Option (Standard aus) startet Comexio ohne Rückfrage neu, wenn die Auslastung 5 Minuten lang im Mittel über 90 % liegt. |
 | **Logikplan-Watchdog: Push an** | Benachrichtigungsdienste, die einen Push erhalten, wenn ein überwachter Plan stoppt oder gelöscht wird, und einen dringenden Push, wenn Comexio ein anderes TLS-Zertifikat vorlegt. Siehe [Logikplan-Watchdog](../README.md#logikplan-watchdog). |
 | **Logikplan-Watchdog: zusätzlich überwachte Pläne** | Benutzerpläne, die immer laufen sollen; sie erhalten dieselbe Reparatur, denselben Problem-Sensor und denselben Push wie die HA-Pläne. |
+
+Der Sensor „Letztes Konfigurations-Backup“ (Diagnose) zeigt den Zeitpunkt des letzten Backups; seine Attribute enthalten Pfad, Größe und die Comexio-OS-Version, von der das Backup stammt:
+
+<img src="assets/ui/config_backup_sensor_de.png" width="420">
 
 ---
 
