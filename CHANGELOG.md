@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); version
 
 ## [Unreleased]
 
+---
+
+## [0.50.0] — 2026-12-19
+
+Covers everything since v0.43.0, including the pre-releases v0.50.0-rc1, v0.50.0-rc2 and v0.50.0-rc3.
+
 ### ✨ New Features
 - **Faster start in two stages:** the integration no longer waits for the full config poll, which takes about 20 s against a slow Comexio. The first stage logs in, loads the config Comexio last sent and reads the live values of markers, KNX objects and IOs once, so the entities appear with values (measured: Home Assistant start 21.4 s → about 6 s). The full poll follows in the background; until it has read the config, the sync, restores and the services that work on the function plans refuse with a message, and the entities show the saved values and take webhook pushes. If the config changed since it was saved, the entry reloads once with the poll up front. A reload the integration triggers itself (after a sync, a restore or changed options) runs the full poll up front as before, because the result has to be in the entities when it is done; a reload by the user ("Reload" on the entry) takes the fast path (measured 5.6 s). Without a saved config, with a changed certificate, or when Comexio gives no live values, the start works as before.
 - **"Update values" button:** reads the live values of markers, KNX objects and IOs once, without the full poll (about 2 s). The button is unavailable while it reads, and the activity log gets an entry with the duration and the counts when it ends (or "Update values failed" with the reason). It refuses while a sync, a restore or a full poll runs. A poll that starts during a read waits for it. A lapsed admin session is logged in again once; if Comexio answers only in part, that part is applied and the button reports the failure.
@@ -610,7 +616,8 @@ Covers everything since v0.10.0, including the pre-releases v0.11.0-rc1/rc2 and 
 - Enforced Unix (LF) line endings for native Linux/HA compatibility.
 - Added bilingual README (English & German) with step-by-step installation guide.
 
-[Unreleased]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc3...HEAD
+[Unreleased]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0...HEAD
+[0.50.0]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.43.0...v0.50.0
 [0.50.0-rc3]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc2...v0.50.0-rc3
 [0.50.0-rc2]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.50.0-rc1...v0.50.0-rc2
 [0.50.0-rc1]: https://github.com/kayl-codes/homeassistant-comexio/compare/v0.43.0...v0.50.0-rc1
