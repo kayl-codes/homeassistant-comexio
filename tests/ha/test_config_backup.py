@@ -110,10 +110,11 @@ async def test_a_directory_outside_the_allowed_ones_is_not_written_to(
     mock_config_entry: MockConfigEntry,
     api_returns: dict[str, Any],
     mock_comexio_api: Any,
-    tmp_path_factory: pytest.TempPathFactory,
+    tmp_path: Path,
 ) -> None:
     api_returns["download_configuration"] = CONFIG
-    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
     mock_config_entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(mock_config_entry, options={CONF_CONFIG_BACKUP_DIRECTORY: str(elsewhere)})
     coordinator = await _setup(hass, mock_config_entry)
