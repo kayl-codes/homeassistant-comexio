@@ -110,7 +110,7 @@ Open via the **⚙️ icon** on the integration entry. Contains non-credential o
 
 The sensor "Last configuration backup" (diagnostic) shows the time of the last backup; its attributes hold the path, the size and the Comexio OS version the backup was taken from:
 
-<img src="assets/ui/config_backup_sensor_de.png" width="420">
+<img src="assets/ui/config_backup_sensor_en.png" width="420">
 
 ---
 
