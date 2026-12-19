@@ -236,7 +236,10 @@ def notify_https_enabled(hass: HomeAssistant, server_id: str, host: str, fingerp
         hass,
         f"Home Assistant now connects to Comexio **{server_id}** ({host}) over HTTPS only.\n\n"
         f"Pinned certificate (SHA-256):\n`{format_fingerprint(fingerprint)}`\n\n"
-        "It is the SHA-256 value Comexio's admin page lists under its certificate hashes. Should Comexio "
+        "It is the SHA-256 of the certificate itself. Comexio's admin page lists that value under its certificate "
+        "hashes only for a certificate it generated; for an uploaded one the fingerprint fields stay empty, so "
+        "compare the hash of the certificate file instead (for example certutil -hashfile <file> SHA256). "
+        "Should Comexio "
         "present another certificate later, for example after generating a new one, the integration stops "
         "and asks in a repair before it trusts that certificate. Only a certificate of the same issuer and issuer "
         "key as the pinned one, on a firmware known to replace its certificate on its own, is taken over automatically "
