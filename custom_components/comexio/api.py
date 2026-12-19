@@ -122,6 +122,7 @@ from .function_plan_block_settings import BlockSettings, parse_block_settings
 from .function_plan_module_configs import ModuleConfigTables, parse_module_config_tables
 from .function_plan_module_restore import ModuleConfigRestore, is_module_block, place_module_block
 from .http_session import async_create_session, discard_session
+from .session_cookie import SessionKeeper
 from .webhook_security import WEBHOOK_PATH_PREFIX, WebhookSecurity, legacy_webhook_id
 
 # Function-plan element reference types needing special handling in function_plan_rebuild_plan_from_snapshot.
@@ -925,6 +926,10 @@ class ComexioAPI:
         # Set by the entry setup: with it every Web-IO command is built with a webhook id of its own (dg), without
         # it (a bare API in a test or a config flow check) with the one path of the old id.
         self.webhook_security: WebhookSecurity | None = None
+        # Set by the entry setup: the admin session cookie saved across restarts. With it login() asks Comexio once
+        # whether the saved session still holds before it does the full RSA login (about 4.7 s). Without it (a bare
+        # API in a test or a config flow check) every login is a full one.
+        self.session_keeper: SessionKeeper | None = None
         # Whether HA's webhook address is served over HTTPS (#165). Set by the coordinator whenever it resolves the
         # webhook target (`ComexioCoordinator.async_webhook_target`); the Web-IO command builders follow it, so a
         # command always uses the protocol HA is reached with. Without a resolved target: HTTP.
@@ -1381,7 +1386,99 @@ class ComexioAPI:
                     self.last_login_error = None
                     return True
                 _LOGGER.debug("Comexio admin session has expired, logging in again")
+        elif (restored := await self._restore_saved_session(client)) is not False:
+            # True: the saved session was taken over. None: Comexio is unreachable, last_login_error says so.
+            return bool(restored)
         return await self._full_login()
+
+    async def _restore_saved_session(self, client: ComexioClient) -> bool | None:
+        """Take over the session of the last run if Comexio still knows it.
+
+        True: the saved session holds, no login needed. False: the full login follows. None: the check found
+        Comexio unreachable or busy, last_login_error is "connection" and the cookie stays saved; a full login would
+        wait for the same timeout again and clear nothing, exactly as for a session this run already logged in.
+
+        The saved cookie is offered once per start (it is consumed even where the client was replaced meanwhile: a
+        reconfigure to another host or user leaves it unused anyway), except after a None: that offers it once more
+        to the next login of the run (one retry, see SessionKeeper.offer_again), as nothing was learned about it. It
+        is set on the client and checked with one is_logged_in() (about 0.1 s, against 4.7 s for the login). Only a
+        "no" drops it from the store; a certificate
+        other than the pin or an answer that tells nothing leave it, and the full login that follows reports them
+        exactly as before. Runs under the login lock, so no full login clears the jar beside it.
+        """
+        keeper = self.session_keeper
+        host, username = self.host, self.username
+        cookie = keeper.take(host, username) if keeper else None
+        if keeper is None or cookie is None:
+            return False
+        credentials = self._client_credentials
+        if self._refusal_key(self._admin_login_part(credentials)) in self._refused_credentials:
+            return False
+        async with self._login_lock:
+            if client is self._logged_in_client:
+                return True
+            if (outcome := await self._check_saved_session(client, keeper, cookie)) is not True:
+                if outcome is None and client is self._client and not self._login_outdated(credentials):
+                    # Unreachable is no answer about the cookie: the next login of this run (a setup retry) asks again,
+                    # under the host and user it was taken for, and not at all once a reconfigure replaced them.
+                    keeper.offer_again(cookie, host, username)
+                return outcome
+            if client is not self._client or self._login_outdated(credentials):
+                return False
+            self._logged_in_client = client
+            self._login_generation += 1
+            self.last_login_error = None
+            self.certificate_mismatch = None
+            self._mismatch_logged = None
+            _LOGGER.info("Reused the saved Comexio admin session, no login needed")
+            return True
+
+    async def _check_saved_session(self, client: ComexioClient, keeper: SessionKeeper, cookie: str) -> bool | None:
+        """Set the saved cookie on the client and ask Comexio whether it still holds (see _restore_saved_session).
+
+        Only error class names are logged, never the text: the library's message may quote the value.
+        """
+        try:
+            await client.restore_session_cookie(cookie)
+        except RuntimeError as err:
+            if self.session_is_gone:
+                return False
+            # The client's cookie jar dropped the cookie: no start can reuse a session until that is fixed.
+            _LOGGER.warning("The saved Comexio session cannot be taken over (%s), logging in anew", type(err).__name__)
+            return False
+        except (TypeError, ValueError) as err:
+            _LOGGER.debug("The saved Comexio session was not usable (%s)", type(err).__name__)
+            self._forget_saved_session(keeper)
+            return False
+        try:
+            valid = await client.is_logged_in()
+        except (ComexioConnectionError, ComexioResponseError) as err:
+            if self.read_ended_with_the_session(err):
+                return False
+            _LOGGER.warning("The saved Comexio session could not be checked (%s)", type(err).__name__)
+            self.last_login_error = LOGIN_ERROR_CONNECTION
+            return None
+        except ComexioAuthenticationError as err:
+            _LOGGER.debug("Comexio ended the saved admin session (%s), logging in", type(err).__name__)
+            self._forget_saved_session(keeper)
+            return False
+        except ComexioError as err:
+            _LOGGER.debug("The saved Comexio session could not be checked (%s)", type(err).__name__)
+            return False
+        except (TypeError, ValueError, RuntimeError) as err:
+            _LOGGER.debug("The saved Comexio session check failed (%s)", type(err).__name__)
+            self._forget_saved_session(keeper)
+            return False
+        if not valid:
+            _LOGGER.debug("Comexio no longer knows the saved admin session, logging in")
+            self._forget_saved_session(keeper)
+            return False
+        return True
+
+    def _forget_saved_session(self, keeper: SessionKeeper) -> None:
+        """Drop the saved cookie, except while the session is gone (unload, HA stopping): that says nothing about it."""
+        if not self.session_is_gone:
+            keeper.forget()
 
     async def _full_login(self, seen_generation: int | None = None) -> bool:
         """Full RSA login of the main session's client, one at a time.
@@ -1401,7 +1498,20 @@ class ComexioAPI:
                 return False
             self._logged_in_client = client
             self._login_generation += 1
+            # _login() returned True only after its last check that the settings did not change, and nothing awaits
+            # between that and here, so host and username are those of the session the cookie belongs to.
+            self._save_session_cookie(client)
             return True
+
+    def _save_session_cookie(self, client: ComexioClient) -> None:
+        """Hand the cookie of the login that just succeeded to the keeper (never logged, see session_cookie.py)."""
+        if self.session_keeper is None:
+            return
+        cookie = client.session_cookie()
+        if cookie is None:
+            self.session_keeper.forget()
+        else:
+            self.session_keeper.remember(cookie, self.host, self.username)
 
     async def _login(self, client: ComexioClient, client_credentials: tuple[str, ...]) -> bool:
         """client.login() mapped onto login()'s bool / last_login_error contract.
