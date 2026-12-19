@@ -63,7 +63,7 @@ from custom_components.comexio.const import (
     QUICKBUS_IO_DATA_KEY,
     SETUP_UNREACHABLE_ENTRIES,
 )
-from custom_components.comexio.coordinator import ComexioCoordinator, saved_config_store
+from custom_components.comexio.coordinator import ComexioCoordinator, mark_full_setup, saved_config_store
 from custom_components.comexio.repairs import ComexioRepairFlow
 from tests.common import load_json_fixture
 
@@ -1501,7 +1501,8 @@ async def test_the_pinned_certificate_back_sets_a_read_only_entry_up_in_full(
     full = hass.data[DOMAIN][pinned_entry.entry_id]
     assert full is not read_only
     assert full.started_from_saved_config is False
-    assert comexio_checks.checks.call_count == comexio_checks.rename_migration.call_count == 2
+    assert comexio_checks.checks.call_count == 2
+    assert comexio_checks.rename_migration.call_count == 2
     assert er.async_get(hass).async_get(ORPHANED_MARKER) is None  # the full setup caught the cleanup up
 
 
@@ -1572,6 +1573,7 @@ async def test_a_first_poll_outage_does_not_set_up_from_the_saved_config(
     await _setup_then_unload_with_an_orphan(hass, pinned_entry)
     api_returns["get_raw_config"] = ComexioConnectionError("down")
     api_returns["fetch_replaced_fingerprint"] = None
+    mark_full_setup(hass, pinned_entry.entry_id)  # a reload by the user would poll in the background
 
     await hass.config_entries.async_setup(pinned_entry.entry_id)
     await hass.async_block_till_done()
@@ -1951,14 +1953,16 @@ async def test_another_certificate_is_pushed_urgently_once(hass: HomeAssistant, 
     async_report_certificate_changed(hass, pinned_entry, OTHER)
     await hass.async_block_till_done()
 
-    assert len(phone) == len(family) == 1
+    assert len(phone) == 1
+    assert len(family) == 1
     push = phone[0].data
     assert push["title"] == "Comexio: certificate changed"
     assert f"New (SHA-256): {OTHER_SHOWN}" in push["message"]
     assert f"Pinned (SHA-256): {PINNED_SHOWN}" in push["message"]
     assert HOST in push["message"]
     assert push["data"]["tag"] == f"{DOMAIN}_certificate_{pinned_entry.entry_id}"
-    assert push["data"]["url"] == push["data"]["clickAction"] == "/config/repairs"
+    assert push["data"]["url"] == "/config/repairs"
+    assert push["data"]["clickAction"] == "/config/repairs"
     assert push["data"]["group"] == f"{DOMAIN}_{SERVER_ID}"
     assert push["data"]["priority"] == "high"
     assert push["data"]["channel"] == "alarm_stream"
@@ -2690,7 +2694,7 @@ async def test_a_registered_certificate_expiry_sensor_survives_the_next_setup_of
     await hass.async_block_till_done()
 
     await hass.config_entries.async_setup(pinned_entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert pinned_entry.state is ConfigEntryState.LOADED
     assert registry.async_get(CERTIFICATE_EXPIRY_SENSOR) is not None
@@ -2711,7 +2715,7 @@ async def test_dropping_the_pin_removes_the_certificate_expiry_sensor(
 
     # The default handshake finds no HTTPS: the entry comes back on HTTP, and the cleanup drops the sensor.
     await hass.config_entries.async_setup(pinned_entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert pinned_entry.state is ConfigEntryState.LOADED
     assert CONF_CERTIFICATE_FINGERPRINT not in pinned_entry.data
@@ -2958,7 +2962,8 @@ async def _waiting_for_the_button(
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
-    assert _messages(phone) == _messages(family) == ["push"]
+    assert _messages(phone) == ["push"]
+    assert _messages(family) == ["push"]
     api_returns["login"] = True
     api_attributes.clear()
     certificate_handshake.reset_mock()

@@ -128,7 +128,7 @@ async def test_a_page_without_doorstation_keeps_the_registered_camera_unavailabl
     api_returns["get_doorstations"] = ({}, None)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert er.async_get(hass).async_get(CAMERA_ENTITY_ID) is not None
     state = hass.states.get(CAMERA_ENTITY_ID)

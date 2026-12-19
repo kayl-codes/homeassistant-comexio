@@ -260,7 +260,8 @@ def test_refused_auto_start_gives_up_after_two_attempts(ir: MagicMock, clock: li
     assert watchdog.suspended == {34}
     kwargs = ir.async_create_issue.call_args.kwargs
     assert kwargs["translation_key"] == ISSUE_FUNCTION_PLAN_AUTO_START_SUSPENDED
-    assert kwargs["translation_placeholders"]["gave_up_at"] == kwargs["data"]["gave_up_at"] != ""
+    assert kwargs["translation_placeholders"]["gave_up_at"] == kwargs["data"]["gave_up_at"]
+    assert kwargs["translation_placeholders"]["gave_up_at"] != ""
 
     asyncio.run(watchdog.async_check(MANAGED, _states(p34=False, p42=True)))
     assert started == [34, 34]  # suspended: no third attempt
@@ -1095,7 +1096,8 @@ def test_a_stopped_plan_that_vanishes_swaps_its_push_for_the_alarm(ir: MagicMock
     (*_, (_d1, _s1, cleared), (_d2, _s2, alarm)) = _pushes(watchdog)
     assert cleared["message"] == "clear_notification"
     assert cleared["data"]["tag"] == watchdog._push_tag(47)
-    assert alarm["data"]["tag"] == watchdog._push_tag(47, TOKEN) != watchdog._push_tag(47)
+    assert alarm["data"]["tag"] == watchdog._push_tag(47, TOKEN)
+    assert alarm["data"]["tag"] != watchdog._push_tag(47)
 
 
 def test_two_deleted_plans_on_one_id_get_a_repair_and_push_each(ir: MagicMock) -> None:

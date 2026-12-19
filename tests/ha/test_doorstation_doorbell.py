@@ -252,7 +252,7 @@ async def test_the_doorbells_leave_the_registry_once_the_io_import_is_switched_o
     hass.config_entries.async_update_entry(entry, options={**entry.options, "import_ios": False})
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert _events(hass, entry) == []
 
@@ -277,7 +277,7 @@ async def test_a_page_without_doorstation_keeps_the_registered_events_unavailabl
     api_returns["get_doorstations"] = ({}, None)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     # The orphan cleanup must not delete them: a Doorstation page that fails to show is no reason to lose the entity.
     assert {e.entity_id for e in _events(hass, entry)} == {BELL_1_ENTITY_ID, BELL_2_ENTITY_ID}
@@ -307,7 +307,7 @@ async def test_the_setup_hands_the_ignored_io_types_to_the_orphan_cleanup(
     hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_IGNORED_IO_TYPES: ignored_types})
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)  # the second stage cleans up
 
     assert {e.entity_id for e in _events(hass, entry)} == remaining_events
     kept_camera = er.async_get(hass).async_get(CAMERA_ENTITY_ID)  # the Doorstation's camera is no bell

@@ -55,7 +55,7 @@ Every contribution is greatly appreciated. Thank you for your support!
 | `binary_sensor` (diagnostic, problem) | Integration | `1-Wire problem` (1-Wire device) — on while a 1-Wire sensor reports a read error, is not found on the bus or is missing from the 1-Wire monitor; the addresses per kind (`read_error`, `not_found`, `missing`) as state attributes. Refreshed with the configuration poll (scan interval). |
 | `switch`/`number`/`sensor`/`binary_sensor`/`cover`/`light` | KNX Objects (opt-in) | See the **[KNX Objects guide](docs/KNX.md)** — automatic unit/device-class detection, dimmer/blind (`cover`/`light`) support, and DPT-based classification. |
 | `button` | Trigger Markers (`[TRIG]` / `[TP]`) | One-shot "virtual button" entity for trigger-tagged markers; the marker resets itself via a dedicated, auto-managed `HA - TRIGGER` function plan. |
-| `button` | Key-press IOs | A writable digital IO that Comexio resets to 0 by itself right after a 1 is a key press, not a switch: the Multiroom-Server's `Next1`, `Prev1`, `Play1`, `Pause1`, `Toggle1`, a Touchpanel's `DisplayOn1` and a Doorstation's `Screenshot1`. Pressing writes a single 1; the reset runs inside Comexio, so no function plan wiring is needed. The button has no state. An earlier `switch` of such an IO is removed on the next start, so automations that used it must call `button.press` instead. |
+| `button` | Key-press IOs | A writable IO output (not a Quickbus IO) that Comexio resets to 0 by itself right after a 1 is a key press, not a switch: the Multiroom-Server's `Next1`, `Prev1`, `Play1`, `Pause1`, `Toggle1`, a Touchpanel's `DisplayOn1` and a Doorstation's `Screenshot1`. Pressing writes a single 1; the reset runs inside Comexio, so no function plan wiring is needed. The button has no state. An earlier `switch` of such an IO is removed on the next start, so automations that used it must call `button.press` instead. |
 | `button` | System Functions | Manual "Smart-Sync" trigger and cancel button directly from the HA device view. |
 | `select` | Function Plans | Lists all Comexio function plans; used as the default target for the function-plan services. |
 | `sensor` (diagnostic) | Integration | `Offline Extensions` — shows how many extension modules are currently offline and lists their names as a state attribute. |
@@ -183,6 +183,20 @@ Comexio can check every extension module on the local bus for available firmware
 Results show up as one `update.*` entity per extension module (in that extension's device) plus one for the IO-Server base itself, each reporting installed/available firmware version through HA's standard `update` entity (visible in the Settings → *Updates available* overview). These are read-only — Comexio's install trigger isn't wired up, so use the Comexio admin UI to actually apply an update once one is found.
 
 A configuration **"Check Firmware Now"** button forces the check on demand, bypassing the version gate (but not the underlying risk — the same brief output interruption Comexio warns about applies). Use it to test the `update.*` entities right away instead of waiting for both a version change and the nightly window.
+
+### Comexio OS updates
+
+The integration asks Comexio for the offered OS release on Monday to Friday at 08:00, 12:00, 16:00 and 20:00, and once five minutes after it starts. Beta releases and older versions are ignored. The result is the `update` entity **Comexio OS** on the hub device (visible in *Settings → Updates*): it shows the installed and the offered version and the release notes of Comexio's [download page](https://www.comexio.com/firmware-download/), or "No Update Infos" where they cannot be read. Until the first check has run, the offered version is unknown.
+
+The entity can also install the release; it is sent once, and only when you choose to install. Create a configuration backup in the Comexio web interface first. The extension modules are not updated with it. While Comexio installs, the entity shows the progress:
+
+| Progress | Meaning |
+|---|---|
+| 25 % | Comexio took the job and is installing |
+| 50 % | Comexio does not answer: it restarts |
+| 100 % | Comexio answers with the new version; the entity shows it as installed and a notification says so |
+
+Syncs, restores and function plan restarts wait until the update is over; the bus load watchdog does not restart Comexio meanwhile. If the new version does not show up (Comexio installs nothing for 5 minutes, 30 minutes pass, or it refuses the login or presents another certificate), a notification says so and the entity offers the release again; check the Comexio web interface before you start it a second time. A restart or reload of Home Assistant during an update does not stop it: the next check that finds Comexio still installing follows it again, without starting it a second time. The same applies to an update you started in the Comexio web interface. Until a check has picked it up, syncs are not held back, so do not start one by hand meanwhile; the bus load watchdog asks Comexio before it restarts anything.
 
 ## 🧩 Function Plan Management (Logikplan)
 
@@ -405,7 +419,7 @@ Jede Unterstützung wird sehr geschätzt. Danke!
 | `binary_sensor` (Diagnose, Problem) | Integration | `1-Wire-Problem` (Gerät 1-Wire) — an, solange ein 1-Wire-Sensor einen Lesefehler meldet, am Bus nicht gefunden wird oder im 1-Wire-Monitor fehlt; die Adressen je Art (`read_error`, `not_found`, `missing`) als Attribute. Aktualisiert mit dem Konfigurations-Poll (Scan-Intervall). |
 | `switch`/`number`/`sensor`/`binary_sensor`/`cover`/`light` | KNX-Objekte (Opt-in) | Siehe die **[Anleitung KNX-Objekte](docs/KNX.md#-deutsch)** — automatische Einheiten-/Device-Class-Erkennung, Dimmer-/Jalousie-Unterstützung (`cover`/`light`) und DPT-basierte Klassifizierung. |
 | `button` | Trigger-Merker (`[TRIG]` / `[TP]`) | Einmalig auslösende „virtuelle Taster"-Entität für Trigger-markierte Merker; der Merker setzt sich selbst über einen dediziert automatisch verwalteten `HA - TRIGGER`-Funktionsplan zurück. |
-| `button` | Tastendruck-IOs | Ein beschreibbarer digitaler IO, den Comexio direkt nach einer 1 selbst auf 0 zurücksetzt, ist ein Tastendruck und kein Schalter: `Next1`, `Prev1`, `Play1`, `Pause1`, `Toggle1` des Multiroom-Servers, `DisplayOn1` eines Touchpanels und `Screenshot1` einer Doorstation. Das Drücken schreibt genau eine 1; das Zurücksetzen übernimmt Comexio selbst, ein Eintrag im Funktionsplan ist nicht nötig. Der Button hat keinen eigenen Zustand. Ein früherer `switch` eines solchen IOs wird beim nächsten Start entfernt, Automationen, die ihn nutzten, müssen stattdessen `button.press` aufrufen. |
+| `button` | Tastendruck-IOs | Ein beschreibbarer IO-Ausgang (kein Quickbus-IO), den Comexio direkt nach einer 1 selbst auf 0 zurücksetzt, ist ein Tastendruck und kein Schalter: `Next1`, `Prev1`, `Play1`, `Pause1`, `Toggle1` des Multiroom-Servers, `DisplayOn1` eines Touchpanels und `Screenshot1` einer Doorstation. Das Drücken schreibt genau eine 1; das Zurücksetzen übernimmt Comexio selbst, ein Eintrag im Funktionsplan ist nicht nötig. Der Button hat keinen eigenen Zustand. Ein früherer `switch` eines solchen IOs wird beim nächsten Start entfernt, Automationen, die ihn nutzten, müssen stattdessen `button.press` aufrufen. |
 | `button` | System-Funktionen | Manueller "Smart-Sync" Abgleich und Abbruch direkt aus der HA-Geräteansicht. |
 | `select` | Funktionspläne | Listet alle Comexio-Funktionspläne; dient als Standard-Ziel für die Funktionsplan-Actions. |
 | `sensor` (Diagnose) | Integration | `Offline Extensions` — zeigt, wie viele Erweiterungsmodule gerade offline sind, und listet deren Namen als State-Attribut. |
@@ -533,6 +547,20 @@ Comexio kann jedes Erweiterungsmodul am lokalen Bus auf verfügbare Firmware-Upd
 Die Ergebnisse erscheinen als je eine `update.*`-Entität pro Erweiterungsmodul (im jeweiligen Erweiterungs-Device) sowie eine für den IO-Server-Grundbaustein selbst, jeweils mit installierter/verfügbarer Firmware-Version über die HA-Standard-`update`-Entität (sichtbar in *Einstellungen → Verfügbare Updates*). Diese sind reine Anzeige — der Install-Aufruf von Comexio ist nicht angebunden, ein gefundenes Update wird weiterhin über die Comexio-Admin-Oberfläche eingespielt.
 
 Ein Konfigurations-Button **„Firmware jetzt prüfen“** erzwingt die Prüfung sofort, unabhängig vom Versions-Gate (das zugrunde liegende Risiko bleibt aber bestehen — dieselbe kurze Ausgangs-Unterbrechung, vor der Comexio warnt). Damit lassen sich die `update.*`-Entitäten sofort testen, statt auf Versionswechsel und Nachtfenster zu warten.
+
+### Comexio-OS-Updates
+
+Die Integration fragt Comexio montags bis freitags um 08:00, 12:00, 16:00 und 20:00 Uhr sowie einmal fünf Minuten nach dem Start nach der angebotenen OS-Version. Beta-Versionen und ältere Versionen werden ignoriert. Eine neuere Version erzeugt eine Reparaturmeldung (*Einstellungen → System → Reparaturen*) mit installierter und angebotener Version und den Release Notes der Comexio-[Download-Seite](https://www.comexio.com/firmware-download/), oder „No Update Infos“, wenn diese nicht lesbar sind.
+
+Ihr Dialog kann die Version auch installieren. Vorausgewählt ist **Nicht jetzt**; erst **Update jetzt installieren** startet es, und zwar genau einmal. Lege vorher im Comexio-Webinterface ein Konfigurations-Backup an. Die Erweiterungsmodule werden dabei nicht mit aktualisiert. Während Comexio installiert, zeigt die Reparaturmeldung den Fortschritt:
+
+| Fortschritt | Bedeutung |
+|---|---|
+| 25 % | Comexio hat den Auftrag angenommen und installiert |
+| 50 % | Comexio antwortet nicht: Es startet neu |
+| 100 % | Comexio antwortet mit der neuen Version; die Meldung verschwindet, eine Benachrichtigung bestätigt es |
+
+Syncs, Restores und Neustarts von Funktionsplänen warten, bis das Update vorbei ist; der Buslast-Watchdog startet Comexio solange nicht neu. Erscheint die neue Version nicht (Comexio installiert 5 Minuten lang nichts, 30 Minuten vergehen, oder es lehnt den Login ab bzw. zeigt ein anderes Zertifikat), meldet das eine Benachrichtigung und die Reparaturmeldung bietet die Version erneut an; prüfe vor einem zweiten Start das Comexio-Webinterface. Ein Neustart oder Reload von Home Assistant während eines Updates hält es nicht auf: Die nächste Prüfung, die Comexio noch beim Installieren antrifft, verfolgt es weiter, ohne es ein zweites Mal zu starten. Das gilt auch für ein Update, das du im Comexio-Webinterface gestartet hast. Bis eine Prüfung es übernommen hat, werden Syncs nicht zurückgehalten, starte also solange keinen von Hand; der Buslast-Watchdog fragt Comexio, bevor er etwas neu startet.
 
 ## 🧩 Funktionsplan-Verwaltung (Logikplan)
 

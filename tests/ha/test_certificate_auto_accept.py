@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiocomexio import CertificateInfo, ComexioCertificateMismatchError, ComexioConnectionError
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -1222,9 +1222,17 @@ async def test_a_read_of_the_wait_that_shows_another_certificate_is_signalled(
     # The sensor shows what certificate_in_check returns, so a change of it by the wait's own read needs a signal.
     entry.add_to_hass(hass)
     shown: list[str | None] = []
-    unsub = async_dispatcher_connect(
-        hass, certificate_check_signal(entry.entry_id), lambda: shown.append(certificate_in_check(hass, entry))
-    )
+    start_and_read_shown = asyncio.Event()
+
+    @callback
+    def _on_signal() -> None:
+        # A @callback runs in the event loop at the moment of the signal. A plain function or lambda would be handed to
+        # an executor thread and read the state at a time of its own (the first entry then showed the later state).
+        shown.append(certificate_in_check(hass, entry))
+        if len(shown) >= 2:
+            start_and_read_shown.set()
+
+    unsub = async_dispatcher_connect(hass, certificate_check_signal(entry.entry_id), _on_signal)
     second_read = asyncio.Event()
 
     async def _read(_host: str) -> CertificateInfo:
@@ -1235,11 +1243,9 @@ async def test_a_read_of_the_wait_that_shows_another_certificate_is_signalled(
 
     reads.side_effect = _read
     async_certificate_changed(hass, entry, OTHER, FIRMWARE)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await asyncio.wait_for(start_and_read_shown.wait(), timeout=5)  # the start, then the read that saw another one
 
-    assert shown == [OTHER, THIRD]  # the start, then the read that saw another one
+    assert shown == [OTHER, THIRD]
     hass.data[CERTIFICATE_AUTO_ACCEPTS][entry.entry_id].task.cancel()
     await hass.async_block_till_done()
     unsub()

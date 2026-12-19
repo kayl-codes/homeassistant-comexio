@@ -402,7 +402,8 @@ def test_the_wrapper_holds_the_one_direct_create() -> None:
     # The guard below skips issue_owner.py, so a second direct create there would go unseen without this.
     tree = _integration_trees()[WRAPPER_FILE]
     (wrapper,) = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == WRAPPER]
-    assert len(_create_calls(tree)) == len(_create_calls(wrapper)) == 1
+    assert len(_create_calls(tree)) == 1
+    assert len(_create_calls(wrapper)) == 1
 
 
 def test_the_knx_cleanup_is_the_only_persistent_repair() -> None:

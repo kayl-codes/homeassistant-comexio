@@ -102,9 +102,15 @@ Open via the **⚙️ icon** on the integration entry. Contains non-credential o
 | **Quickbus devices managed as QB cluster plans** | Quickbus devices whose IOs are wired into a managed plan `HA - QB [<device id>,...]`; only these get Web-IO commands and report values. All devices until you change it. |
 | **Marker IDs / KNX object IDs to exclude** | IDs and ranges (`123, 456`, `M123`, `8-12`) that get no entity and no function plan wiring. Only described objects can be ignored. An ignored `[TRIG]` source also loses its trigger pair. A range stays as written and covers IDs created later; a single ID whose source is gone is removed, and so is a KNX bridge marker — those cannot be ignored. A category with no objects on the server and its import off hides its list; the saved list is kept. |
 | **Orphaned backup retention** | Months after which a repair asks whether to keep or delete the backups of a plan deleted in Comexio. Nothing is deleted without your confirmation. See the [Backup guide](BACKUPS.md). |
+| **Configuration backup directory** | Where the "Backup" option of the Comexio OS update (update entity "Comexio OS") saves Comexio's configuration, on the Home Assistant server. Default: `comexio_backups` in the config directory; the config directory and `allowlist_external_dirs` are allowed, but never the `www` folder (it is served without a login). The file is named `Konfiguration_<server>_<OS version>_<date_time>.cfg` and only the owner can access it (file 0600, directory 0700). It holds the installation's passwords; restoring is done in the Comexio Studio. If the backup fails, the update is not started. |
+| **Configuration backups to keep** | How many backups of this Comexio stay in the directory (default 3). Writing a new one deletes the oldest beyond that; only files with this integration's name pattern for this Comexio are touched. The "Last configuration backup" sensor shows time and path of the last one. |
 | **Enable Bus-Load Watchdog** / **Allow automatic Comexio reboot** | On a sustained bus-load rise, restart the HA-managed cluster plans. The reboot option (off by default) reboots Comexio without asking when the load averages above 90 % for 5 minutes. |
 | **Function plan watchdog: push to** | Notify services that get a push when a watched plan stops or is deleted, and an urgent push when Comexio presents another TLS certificate. See [Function plan watchdog](../README.md#function-plan-watchdog). |
 | **Function plan watchdog: also watch user plans** | User plans that should always run; they get the same repair, problem sensor and push as the HA plans. |
+
+The sensor "Last configuration backup" (diagnostic) shows the time of the last backup; its attributes hold the path, the size and the Comexio OS version the backup was taken from:
+
+<img src="assets/ui/config_backup_sensor_en.png" width="420">
 
 ---
 
@@ -270,9 +276,15 @@ Der Eintrag zeigt Instanzname, IP-Adresse, Geräteanzahl und Entitätenanzahl. D
 | **Als QB-Cluster-Pläne verwaltete Quickbus-Geräte** | Quickbus-Geräte, deren IOs in einen verwalteten Plan `HA - QB [<Geräte-ID>,...]` verdrahtet werden; nur diese erhalten Web-IO-Befehle und melden Werte. Alle Geräte, bis du es änderst. |
 | **Merker-IDs / KNX-Objekt-IDs ausschließen** | IDs und Bereiche (`123, 456`, `M123`, `8-12`), die keine Entität und keine Logikplan-Verdrahtung erhalten. Nur Objekte mit Beschreibung lassen sich ignorieren. Eine ignorierte `[TRIG]`-Quelle verliert auch ihr Trigger-Paar. Ein Bereich bleibt wie eingegeben und erfasst auch später angelegte IDs; eine einzelne ID, deren Quelle verschwunden ist, wird entfernt, ebenso ein KNX-Brückenmerker — diese lassen sich nicht ignorieren. Eine Kategorie ohne Objekte auf dem Server und mit abgeschaltetem Import blendet ihre Liste aus; die gespeicherte Liste bleibt erhalten. |
 | **Aufbewahrung verwaister Backups** | Monate, nach denen eine Reparatur fragt, ob die Backups eines in Comexio gelöschten Plans behalten oder gelöscht werden. Ohne deine Bestätigung wird nichts gelöscht. Siehe [Backup-Leitfaden](BACKUPS.md). |
+| **Verzeichnis für Konfigurations-Backups** | Wohin die Option „Backup“ beim Comexio-OS-Update (Update-Entität „Comexio OS“) die Konfiguration von Comexio auf dem Home-Assistant-Server speichert. Standard: `comexio_backups` im Konfigurationsverzeichnis; erlaubt sind das Konfigurationsverzeichnis und `allowlist_external_dirs`, nie der Ordner `www` (er wird ohne Login ausgeliefert). Die Datei heißt `Konfiguration_<Server>_<OS-Version>_<Datum_Zeit>.cfg`, nur der Besitzer hat Zugriff (Datei 0600, Ordner 0700). Sie enthält die Passwörter der Installation; wiederhergestellt wird im Comexio Studio. Schlägt das Backup fehl, wird das Update nicht gestartet. |
+| **Konfigurations-Backups behalten** | Wie viele Backups dieses Comexio im Verzeichnis bleiben (Standard 3). Beim Schreiben eines neuen wird das älteste darüber gelöscht; nur Dateien mit dem Namensmuster dieser Integration für diesen Comexio werden angefasst. Der Sensor „Letztes Konfigurations-Backup“ zeigt Zeitpunkt und Pfad des letzten. |
 | **Bus-Auslastungs-Watchdog aktivieren** / **Automatischen Comexio-Neustart erlauben** | Bei anhaltend steigender Busauslastung die von HA verwalteten Cluster-Pläne neu starten. Die Neustart-Option (Standard aus) startet Comexio ohne Rückfrage neu, wenn die Auslastung 5 Minuten lang im Mittel über 90 % liegt. |
 | **Logikplan-Watchdog: Push an** | Benachrichtigungsdienste, die einen Push erhalten, wenn ein überwachter Plan stoppt oder gelöscht wird, und einen dringenden Push, wenn Comexio ein anderes TLS-Zertifikat vorlegt. Siehe [Logikplan-Watchdog](../README.md#logikplan-watchdog). |
 | **Logikplan-Watchdog: zusätzlich überwachte Pläne** | Benutzerpläne, die immer laufen sollen; sie erhalten dieselbe Reparatur, denselben Problem-Sensor und denselben Push wie die HA-Pläne. |
+
+Der Sensor „Letztes Konfigurations-Backup“ (Diagnose) zeigt den Zeitpunkt des letzten Backups; seine Attribute enthalten Pfad, Größe und die Comexio-OS-Version, von der das Backup stammt:
+
+<img src="assets/ui/config_backup_sensor_de.png" width="420">
 
 ---
 

@@ -155,7 +155,9 @@ def test_the_second_audit_category_reuses_the_plans_the_first_one_loaded() -> No
     first, _ = _check(coordinator, memo)
     second, load_failures = _check(coordinator, memo)
 
-    assert second == first == {fub_id: _plan(fub_id) for fub_id in MANAGED}
+    expected = {fub_id: _plan(fub_id) for fub_id in MANAGED}
+    assert second == expected
+    assert first == expected
     assert load_failures == []
     coordinator.api.function_plan_load_all_plans.assert_awaited_once_with(strict=True)
     assert _single_loads(coordinator) == []

@@ -844,7 +844,8 @@ def test_a_backups_paper_outside_the_size_table_is_sized_from_its_paper_entry(pa
     letter = parsing_api.get_fub_canvas_bounds(1, paper_name="Letter")
 
     parsing_api._fub_data["1"]["Paper"] = "9"
-    assert letter == parsing_api.get_fub_canvas_bounds(1) != live
+    assert letter == parsing_api.get_fub_canvas_bounds(1)
+    assert letter != live
 
 
 def test_a_restore_never_renames_a_plan_whose_format_nobody_states() -> None:

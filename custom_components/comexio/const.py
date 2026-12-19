@@ -174,6 +174,9 @@ ISSUE_UNSUPPORTED_IO_TYPES = "unsupported_io_types"
 # A Doorstation whose extension is not selected for the IO function plan, so its bell never pushes
 # (doorstation_function_plan_hint.py); id "{key}_{server_id}".
 ISSUE_DOORSTATION_NOT_IN_FUNCTION_PLAN = "doorstation_not_in_function_plan"
+# The Repair of an earlier build for a newer Comexio OS release (id "{key}_{server_id}"): the update entity replaced it,
+# the id is only left to delete one still standing (os_update_hint.py).
+ISSUE_OS_UPDATE_AVAILABLE = "os_update_available"
 # Units of meter readings no output can be set to. Comexio's type table marks some of them as
 # outputs ($IOInputTypes input false: the Smart Meter's E1-E3 in Wh, S in VA, Q and DQ in var);
 # as a writable number such an IO would offer a set point, so it gets no entity (#196). Since
@@ -946,6 +949,53 @@ def fw_update_signal(server_id: str) -> str:
 WEBIO_RANGE_CHECK_HOUR = 4
 WEBIO_RANGE_CHECK_MINUTE = 20
 
+# Comexio OS update check (update entity, os_update_hint.py): Comexio asks its update server for the offered version,
+# which takes ~8 s (and Comexio serialises requests), so it never runs on a poll — on Monday to Friday at these hours,
+# plus once shortly after the entry is set up (the offer is not persistent, so a restart would otherwise leave the
+# entity without one until the next window, over a weekend for two days).
+OS_UPDATE_CHECK_HOURS = (8, 12, 16, 20)
+OS_UPDATE_CHECK_LAST_WEEKDAY = 4  # datetime.weekday(): Monday 0 ... Friday 4
+OS_UPDATE_FIRST_CHECK_DELAY_SEC = 300
+# That first check is tried again while it cannot tell whether Comexio installs right now (an installation from before
+# the restart is adopted only by a check), for about ten minutes.
+OS_UPDATE_RETRY_DELAY_SEC = 120
+OS_UPDATE_RETRY_MAX = 5
+# Installing the offered release from the update entity (os_update_install.py): how often the progress is read, when an
+# installation that never shows the new version is given up, and how long Comexio may answer with the old version
+# without installing anything before that counts as failed.
+OS_UPDATE_FOLLOW_INTERVAL_SEC = 10
+OS_UPDATE_TIMEOUT_SEC = 1800
+OS_UPDATE_IDLE_GIVE_UP_SEC = 300
+# The progress the entity shows: Comexio took the job / Comexio does not answer (it restarts). 100 % is the end.
+OS_UPDATE_PROGRESS_STARTED = 25
+OS_UPDATE_PROGRESS_RESTARTING = 50
+OS_UPDATE_RELEASE_URL = "https://www.comexio.com/firmware-download/"
+
+# The configuration backup that the update entity's "Backup" choice takes before the OS update starts
+# (config_backup.py): it lands on the Home Assistant host, in this directory under the config directory unless the
+# option names another one, and the oldest files of this Comexio go once there are more than the option allows.
+CONF_CONFIG_BACKUP_DIRECTORY = "config_backup_directory"
+CONF_CONFIG_BACKUP_MAX_COUNT = "config_backup_max_count"
+CONFIG_BACKUP_DEFAULT_SUBDIRECTORY = "comexio_backups"
+CONFIG_BACKUP_MAX_COUNT_DEFAULT = 3
+CONFIG_BACKUP_MAX_COUNT_CHOICES = (1, 2, 3, 5, 10)
+# Owner only: the file holds the passwords of the installation.
+CONFIG_BACKUP_FILE_MODE = 0o600
+CONFIG_BACKUP_DIRECTORY_MODE = 0o700
+CONFIG_BACKUP_FILE_SUFFIX = ".cfg"
+# The write of a backup (a hanging target such as a network share) must not hold the sync lock for ever.
+CONFIG_BACKUP_WRITE_TIMEOUT_SEC = 60
+
+
+def os_update_signal(server_id: str) -> str:
+    """Dispatcher signal fired when the offered OS release, the installed one or the progress changed."""
+    return f"{DOMAIN}_{server_id}_os_update"
+
+
+def config_backup_signal(server_id: str) -> str:
+    """Dispatcher signal fired when a configuration backup was taken (the last-backup sensor follows it)."""
+    return f"{DOMAIN}_{server_id}_config_backup"
+
 
 # Nightly migration of the Web-IO commands to webhook ids of their own (dg): a command takes ~35 s to rewrite, so a
 # run stops after its budget and the next night carries on.
@@ -1223,6 +1273,34 @@ FUNCTION_PLAN_WATCHDOG_BOOT_GRACE_SEC = 600
 # hass.data key: entry ids whose last setup attempt could not reach Comexio, so the retry that
 # succeeds starts the boot grace above (each attempt builds a new coordinator).
 SETUP_UNREACHABLE_ENTRIES = f"{DOMAIN}_setup_unreachable"
+# Two-stage start: at a Home Assistant start and at a reload by the user the entry is set up from the saved config
+# plus one read of the live values, and the first full poll follows in the background.
+# hass.data key: entry ids whose next setup runs the full poll up front: a reload of the integration's own (after a
+# sync, changed options, a config changed since it was saved, ...). Set by coordinator.mark_full_setup.
+FULL_SETUP_ENTRIES = f"{DOMAIN}_full_setup"
+# hass.data key: entry id -> host of the entries unloaded in this run. While Home Assistant runs, only such an entry
+# may be set up in two stages: its saved config is the one of the Comexio it was just connected to.
+UNLOADED_ENTRY_HOSTS = f"{DOMAIN}_unloaded_entry_hosts"
+# Pause before the background poll is tried again after a failed one; doubled each time up to the maximum.
+FIRST_POLL_RETRY_SEC = 30
+FIRST_POLL_RETRY_MAX_SEC = 900
+# What a user action learns while that first poll is still running.
+FIRST_POLL_RUNNING_MSG = "Comexio is still being read after the integration started. Please try again in a minute."
+# What the "Update values" button learns when it cannot read right now / when Comexio gave no values.
+VALUES_REFRESH_BLOCKED_MSG = (
+    "The values cannot be updated right now: a sync, a restore or a full read of Comexio is running (it updates "
+    "them itself), or the changed certificate is not accepted yet. Please try again in a minute."
+)
+# The event Home Assistant's logbook.log service fires; the logbook shows it as an entry of the entity (no import of
+# the logbook component needed).
+LOGBOOK_ENTRY_EVENT = "logbook_entry"
+VALUES_REFRESH_FAILED_MSG = (
+    "Comexio gave no values for some or all of them; what it did answer is applied, the rest keeps its last value. "
+    "See the log for the cause."
+)
+VALUES_REFRESH_UNREACHABLE_MSG = (
+    "Comexio could not be reached for a new login; what it did answer is applied, the rest keeps its last value."
+)
 # ComexioAPI.last_login_error when the server could not be reached or answered garbage.
 LOGIN_ERROR_CONNECTION = "connection"
 # ComexioAPI.last_login_error when the server presented another certificate than the pinned one.
@@ -1234,6 +1312,8 @@ CERTIFICATE_CHANGED_MSG = (
 )
 # ComexioAPI.last_login_error when Comexio answered and refused the credentials (setup and poll ask for reauth).
 LOGIN_ERROR_REJECTED = "rejected"
+# What a user action learns when its login met LOGIN_ERROR_REJECTED.
+LOGIN_REJECTED_MSG = "Comexio rejected the admin login — please check the credentials (reconfigure the integration)."
 # notify services (e.g. "mobile_app_pixel_8") that get a push with a "Start plan" action when a
 # managed plan stops; the action comes back as a mobile_app_notification_action event.
 CONF_FUNCTION_PLAN_WATCHDOG_NOTIFY = "function_plan_watchdog_notify"

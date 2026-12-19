@@ -31,6 +31,7 @@ from .const import (
     CONF_INCLUDE_OFFLINE_EXTENSIONS,
     DEFAULT_ENABLE_NOTIFICATIONS,
     DOMAIN,
+    FIRST_POLL_RUNNING_MSG,
     FUNCTION_PLAN_SERVICE_ACTIVATE,
     FUNCTION_PLAN_SERVICE_STOP,
     FUNCTION_PLAN_TRIGGER_PLAN_NAME,
@@ -53,8 +54,10 @@ from .const import (
     IO_PLAN_KIND_IO,
     IO_PLAN_KINDS,
     ISSUE_UNINSTALL_CLEANUP,
+    LOGBOOK_ENTRY_EVENT,
     LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_REJECTED,
+    LOGIN_REJECTED_MSG,
     PLAN_FAILURE_NOT_RESOLVED,
     PLAN_WIRING_ACTIONS,
     RANGE_CHECK_CHECKED,
@@ -100,6 +103,7 @@ from .coordinator import (
     PLAN_LOAD_FAILED,
     ComexioCoordinator,
     _device_ip_mismatch,
+    mark_full_setup,
     webio_still_present,
 )
 from .entity import (
@@ -107,6 +111,7 @@ from .entity import (
     ComexioIOEntity,
     ComexioKnxEntity,
     ComexioMarkerEntity,
+    ComexioStableEntityIdMixin,
     write_failed,
 )
 from .ha_address import is_loopback_address
@@ -583,9 +588,7 @@ async def _ensure_sync_login(api: Any) -> None:
 def _sync_login_error(reason: str | None) -> _SyncLoginError:
     """Why a sync could not start, from ComexioAPI.last_login_error."""
     if reason == LOGIN_ERROR_REJECTED:
-        return _SyncLoginError(
-            "Comexio rejected the admin login — please check the credentials (reconfigure the integration)."
-        )
+        return _SyncLoginError(LOGIN_REJECTED_MSG)
     if reason == LOGIN_ERROR_CERTIFICATE:
         return _SyncLoginError(CERTIFICATE_CHANGED_MSG)
     return _SyncLoginError(
@@ -641,6 +644,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     entities: list[ButtonEntity] = [
         sync_button,
         cancel_button,
+        ComexioRefreshValuesButton(coordinator, coordinator.server_id),
         migration_button,
         stats_cleanup_button,
         fw_check_button,
@@ -764,6 +768,11 @@ class ComexioSyncButton(CoordinatorEntity[ComexioCoordinator], ButtonEntity):
 
     async def _async_acquire_sync_lock(self, notify_enabled: bool) -> bool:
         """Take the sync lock for this press; False (lock not held, user told why) when the sync must not run."""
+        if self.coordinator.first_poll_pending:
+            # Entities run on the saved config and nothing was audited yet (async_run_first_poll).
+            _LOGGER.warning("[%s] Sync request ignored: Comexio is still being read after the start", self.server_id)
+            self._notify_sync_blocked(notify_enabled, FIRST_POLL_RUNNING_MSG)
+            return False
         # A restore or a plan edit (sort, connect, …) changes function plans the sync writes into as well;
         # an unloading entry closes the API session under a sync started now (async_wait_before_unload).
         if (
@@ -1712,6 +1721,7 @@ class ComexioSyncButton(CoordinatorEntity[ComexioCoordinator], ButtonEntity):
 
         # 5. Restart integration (necessary!)
         _LOGGER.info("[%s] Forcing integration reload after sync...", self.server_id)
+        mark_full_setup(self.hass, self.coordinator.config_entry.entry_id)
         if not await self.hass.config_entries.async_reload(self.coordinator.config_entry.entry_id):
             _LOGGER.error("[%s] The integration did not load again after the sync", self.server_id)
             # Regardless of notify_enabled: without the reload the entities keep the pre-sync state.
@@ -3633,6 +3643,69 @@ class ComexioCancelSyncButton(CoordinatorEntity[ComexioCoordinator], ButtonEntit
         self.async_write_ha_state()
 
 
+class ComexioRefreshValuesButton(ComexioStableEntityIdMixin, CoordinatorEntity[ComexioCoordinator], ButtonEntity):
+    """Button to read the live values of markers, KNX objects and IOs now, without the full poll.
+
+    The first stage of the start does the same read (coordinator.async_refresh_live_values): one request each for
+    the markers/KNX objects and the IOs, a second or two. A failure shows as an error on the press.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ComexioCoordinator, server_id: str) -> None:
+        super().__init__(coordinator)
+        self.coordinator = coordinator
+        self.server_id = server_id
+        self._attr_unique_id = f"comexio_{server_id}_refresh_values_btn"
+        self._attr_translation_key = "refresh_values"
+        self._attr_icon = "mdi:refresh"
+        self._reading = False
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return {
+            "identifiers": {(DOMAIN, self.coordinator.server_id)},
+            "name": self.coordinator.server_id,
+            "manufacturer": "Comexio",
+            "model": "IO-Server",
+        }
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while the values are read: the activity log shows when the read started and ended."""
+        return super().available and not self._reading
+
+    def _log_to_activity(self, message: str) -> None:
+        """An entry in the activity log (logbook) of this button."""
+        self.hass.bus.async_fire(
+            LOGBOOK_ENTRY_EVENT,
+            {"name": self.name, "message": message, "domain": "button", "entity_id": self.entity_id},
+        )
+
+    async def async_press(self) -> None:
+        """Read the live values once; the entities show them as they arrive."""
+        start = time.monotonic()
+        self._reading = True
+        self.async_write_ha_state()
+        try:
+            counts = await self.coordinator.async_refresh_live_values()
+        except HomeAssistantError as err:
+            self._log_to_activity(f"Update values failed: {err}")
+            raise
+        except Exception as err:
+            # Not a message of ours (a transport error, a session closed by an unload): HA shows it as "unknown".
+            _LOGGER.exception("[%s] Updating the values failed", self.server_id)
+            self._log_to_activity(f"Update values failed: {type(err).__name__}")
+            raise HomeAssistantError(f"Updating the values failed ({type(err).__name__}); see the log") from err
+        finally:
+            self._reading = False
+            self.async_write_ha_state()
+        seconds = time.monotonic() - start
+        summary = f"{counts['markers']} markers, {counts['knx']} KNX objects, {counts['io']} IOs"
+        _LOGGER.info("[%s] Values updated on request in %.1f s (%s)", self.server_id, seconds, summary)
+        self._log_to_activity(f"Values updated in {seconds:.1f} s ({summary})")
+
+
 class ComexioFirmwareCheckButton(CoordinatorEntity[ComexioCoordinator], ButtonEntity):
     """Button to force-run the extension firmware check outside its nightly window.
 
@@ -3673,6 +3746,8 @@ class ComexioFirmwareCheckButton(CoordinatorEntity[ComexioCoordinator], ButtonEn
             if ran:
                 names = ", ".join(sorted(one_line(ext) for ext in self.coordinator.extension_firmware))
                 msg = f"{ICON_SUCCESS} Firmware check finished in {duration:.1f}s.\n\nChecked modules: {names}"
+            elif self.coordinator.os_update_hint.installing:
+                msg = f"{ICON_WARNING} Firmware check skipped: a Comexio OS update is being installed."
             else:
                 msg = f"{ICON_WARNING} Firmware check returned no data ({duration:.1f}s) — see log for details."
             persistent_notification.async_create(

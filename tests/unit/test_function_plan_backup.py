@@ -66,7 +66,8 @@ def test_diff_reports_added_marker_and_wire(plan: dict[str, Any]) -> None:
 
     assert diff["markers"] == {"added": [(2, 9, None, None, None)], "removed": []}
     assert len(diff["connections"]["added"]) == 1
-    assert diff["connections"]["removed"] == diff["connections"]["moved"] == []
+    assert diff["connections"]["removed"] == []
+    assert diff["connections"]["moved"] == []
 
 
 def test_diff_reports_moved_block_as_moved_not_added_and_removed(plan: dict[str, Any]) -> None:
@@ -76,7 +77,8 @@ def test_diff_reports_moved_block_as_moved_not_added_and_removed(plan: dict[str,
 
     connections = diff_snapshots(newer, plan)["connections"]
 
-    assert connections["added"] == connections["removed"] == []
+    assert connections["added"] == []
+    assert connections["removed"] == []
     assert len(connections["moved"]) == 3  # the Oder gate's two inputs and its output
 
 

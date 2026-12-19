@@ -1,10 +1,11 @@
-# Version: 0.1.2
+# Version: 0.2.0
 from typing import Any
 
-from homeassistant.components.update import UpdateDeviceClass, UpdateEntity
+from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -13,19 +14,22 @@ from .const import (
     BASE_EXTENSION_NAME,
     CONF_INCLUDE_OFFLINE_EXTENSIONS,
     DOMAIN,
+    OS_UPDATE_RELEASE_URL,
     extension_device_name,
     extension_firmware_object_id,
     extension_firmware_update_unique_id,
     fw_update_signal,
     is_base_extension,
     known_extension_names,
+    os_update_signal,
 )
 from .coordinator import ComexioCoordinator
-from .entity import build_device_info, extension_device_identifier
+from .entity import ComexioStableEntityIdMixin, build_device_info, extension_device_identifier
+from .os_update_install import START_FAILURES, async_start_os_update
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
-    """Set up the extension firmware update entities (BASE + one per known extension)."""
+    """Set up the Comexio OS update entity and the extension firmware update entities (BASE + one per extension)."""
     coordinator = hass.data[DOMAIN][entry.entry_id]
     conf = {**entry.data, **entry.options}
 
@@ -36,7 +40,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     ext_names = sorted(
         name for name in known_extension_names(coordinator.data, include_offline) if not is_base_extension(name)
     )
-    entities: list[UpdateEntity] = [ComexioBaseFirmwareUpdate(coordinator, coordinator.server_id)]
+    entities: list[UpdateEntity] = [
+        ComexioOsUpdate(coordinator, coordinator.server_id),
+        ComexioBaseFirmwareUpdate(coordinator, coordinator.server_id),
+    ]
     entities.extend(
         ComexioExtensionFirmwareUpdate(coordinator, coordinator.server_id, ext_name) for ext_name in ext_names
     )
@@ -139,3 +146,88 @@ class ComexioExtensionFirmwareUpdate(ComexioFirmwareUpdateBase):
             name=extension_device_name(self.coordinator.server_id, self._ext_name),
             model="Extension Module",
         )
+
+
+class ComexioOsUpdate(ComexioStableEntityIdMixin, UpdateEntity):
+    """The Comexio OS of the IO-Server: the release on offer, its notes and the installation (os_update_hint.py).
+
+    On the hub device. The offer comes from a check of its own (Monday to Friday, see
+    coordinator.async_start_os_update_check), never from a poll; until the first check has run, the latest version
+    is unknown. Installing starts only from the user's install of this entity (os_update_install.py) and shows the
+    progress: 25 % once Comexio took the job, 50 % while it restarts. It is done when Comexio answers with the new
+    version. The "back up" checkbox of the install dialog saves Comexio's configuration to the backup directory
+    first (config_backup.py); when that fails nothing is started. The extension modules have their own firmware
+    entities and are not updated with it.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = UpdateDeviceClass.FIRMWARE
+    _attr_name = "Comexio OS"
+    _attr_supported_features = (
+        UpdateEntityFeature.INSTALL
+        | UpdateEntityFeature.PROGRESS
+        | UpdateEntityFeature.RELEASE_NOTES
+        | UpdateEntityFeature.BACKUP
+    )
+    _attr_release_url = OS_UPDATE_RELEASE_URL
+    # Under 255 characters, the limit of the summary.
+    _attr_release_summary = (
+        "Comexio restarts at the end and does not answer meanwhile. The extension modules are not updated with it. "
+        'Tick "Backup" to save the configuration first.'
+    )
+
+    def __init__(self, coordinator: ComexioCoordinator, server_id: str) -> None:
+        self.coordinator = coordinator
+        self.server_id = server_id
+        self._attr_unique_id = f"comexio_{server_id}_os_update"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return {
+            "identifiers": {(DOMAIN, self.coordinator.server_id)},
+            "name": self.coordinator.server_id,
+            "manufacturer": "Comexio",
+            "model": "IO-Server",
+        }
+
+    @property
+    def installed_version(self) -> str | None:
+        return self.coordinator.os_update_hint.installed
+
+    @property
+    def latest_version(self) -> str | None:
+        hint = self.coordinator.os_update_hint
+        if hint.offered is not None:
+            return hint.offered
+        # No offer is "up to date" only once a check has said so.
+        return hint.installed if hint.checked else None
+
+    @property
+    def in_progress(self) -> bool:
+        return self.coordinator.os_update_hint.installing
+
+    @property
+    def update_percentage(self) -> int | None:
+        hint = self.coordinator.os_update_hint
+        return hint.percentage if hint.installing else None
+
+    async def async_release_notes(self) -> str | None:
+        return self.coordinator.os_update_hint.release_notes
+
+    async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
+        """Start the installation of the offered release (after a backup, if asked for) and follow it."""
+        shown = version or self.coordinator.os_update_hint.offered
+        reason = await async_start_os_update(self.hass, self.coordinator, shown, backup=backup)
+        if (message := START_FAILURES.get(reason)) is not None:
+            raise HomeAssistantError(message)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(self.hass, os_update_signal(self.server_id), self._handle_os_update)
+        )
+
+    @callback
+    def _handle_os_update(self) -> None:
+        self.async_write_ha_state()

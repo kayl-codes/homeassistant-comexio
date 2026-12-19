@@ -160,7 +160,8 @@ def test_backups_stamp_the_firmware_they_were_taken_on(stores: dict[str, Any], p
 
     auto = stores[f"{DOMAIN}_logikplan_auto_{SERVER_ID}"]["1"]["Lights"][0]
     change = stores[f"{DOMAIN}_logikplan_changes_{SERVER_ID}"]["1"]["Lights"][0]
-    assert auto[backup_module.SNAPSHOT_COMEXIO_VERSION] == change[backup_module.SNAPSHOT_COMEXIO_VERSION] == "11.1.4"
+    assert auto[backup_module.SNAPSHOT_COMEXIO_VERSION] == "11.1.4"
+    assert change[backup_module.SNAPSHOT_COMEXIO_VERSION] == "11.1.4"
 
 
 def test_a_backup_without_the_table_stores_no_settings_key(stores: dict[str, Any], plan: dict[str, Any]) -> None:

@@ -13,7 +13,7 @@ from aiocomexio.doorstation import Doorstation
 from homeassistant.components.image import DATA_COMPONENT
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.setup import async_setup_component
@@ -160,6 +160,19 @@ async def _later_no_wait(hass: HomeAssistant, coordinator: Any, clock: _Clock, s
 async def _fire_timers(hass: HomeAssistant, seconds: float) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
     await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def _tell_into(told: list[Any], value: Any) -> Any:
+    """A dispatcher target that appends `value` to `told` in the event loop.
+
+    A plain function or lambda is handed to an executor thread by Home Assistant, so it may run after the test went on
+    (an `assert not told` then proves nothing)."""
+
+    @callback
+    def _target() -> None:
+        told.append(value)
+
+    return _target
 
 
 def _gate(read: AsyncMock, result: Any) -> asyncio.Event:
@@ -988,7 +1001,7 @@ async def test_a_list_that_ends_after_the_doorstation_went_away_is_not_applied(
     newer = DoorstationPicture(name="bell_newer.jpg", kind=BELL, taken_at=datetime(2026, 11, 22, 7, 0, 0))
     list_opened = _gate(reads, ((newer, MOTION_PICTURE, NEW_BELL), None))
     told: list[None] = []
-    stop = async_dispatcher_connect(hass, doorstation_pictures_signal(SERVER_ID, 2), lambda: told.append(None))
+    stop = async_dispatcher_connect(hass, doorstation_pictures_signal(SERVER_ID, 2), _tell_into(told, None))
     await _later_no_wait(hass, coordinator, clock, DOORSTATION_PICTURE_REFRESH_INTERVAL_SEC)
     assert reads.await_count == 2  # the interval's read is under way
 
@@ -1335,7 +1348,7 @@ async def test_an_unchanged_list_does_not_tell_the_entities_and_a_changed_one_do
 ) -> None:
     coordinator = await _setup_online(hass, entry)
     told: list[bool] = []
-    unsubscribe = async_dispatcher_connect(hass, doorstation_pictures_signal(SERVER_ID, 2), lambda: told.append(True))
+    unsubscribe = async_dispatcher_connect(hass, doorstation_pictures_signal(SERVER_ID, 2), _tell_into(told, True))
 
     await _later(hass, coordinator, clock, DOORSTATION_PICTURE_REFRESH_INTERVAL_SEC)
     assert coordinator.api.get_doorstation_pictures.await_count == 2

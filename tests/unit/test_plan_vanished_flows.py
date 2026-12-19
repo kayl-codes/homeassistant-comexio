@@ -50,6 +50,7 @@ def _coordinator() -> ComexioCoordinator:
     coordinator._plan_edits_running = 0
     coordinator._plan_edits_done = asyncio.Event()
     coordinator._plan_edits_done.set()
+    coordinator.os_update_hint = SimpleNamespace(installing=False)
     return coordinator
 
 
@@ -112,7 +113,11 @@ def test_no_sync_starts_while_the_entry_unloads() -> None:
     """A sync started after the unload's wait would lose the API session mid-way."""
     button = ComexioSyncButton.__new__(ComexioSyncButton)
     button.coordinator = SimpleNamespace(
-        _sync_lock=asyncio.Lock(), _restore_lock=asyncio.Lock(), plan_edits_running=False, unloading=True
+        _sync_lock=asyncio.Lock(),
+        _restore_lock=asyncio.Lock(),
+        plan_edits_running=False,
+        unloading=True,
+        first_poll_pending=False,
     )
     button.server_id = "cx1"
     button._notify_sync_blocked = MagicMock()  # type: ignore[method-assign]
@@ -270,7 +275,7 @@ def test_an_unload_closes_the_watchdog_only_once_the_platforms_unloaded(unload_o
     hass = MagicMock()
     hass.data = {DOMAIN: {"e1": running}}
     hass.config_entries.async_unload_platforms = AsyncMock(side_effect=lambda *_: order.append("unload") or unload_ok)
-    assert asyncio.run(async_unload_entry(hass, SimpleNamespace(entry_id="e1"))) is unload_ok
+    assert asyncio.run(async_unload_entry(hass, SimpleNamespace(entry_id="e1", data={}))) is unload_ok
     assert order == (["wait", "unload", "close"] if unload_ok else ["wait", "unload"])
     # (Sourcery, dg #279) a failed unload keeps the entry loaded: the ids unregistered before it come back
     assert running.sync_webhooks.call_count == (0 if unload_ok else 1)

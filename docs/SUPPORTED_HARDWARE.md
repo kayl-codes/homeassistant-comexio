@@ -4,7 +4,7 @@
 
 Which Comexio extensions, Quickbus devices and 1-Wire sensors work with this integration, and how far each one has been tested. For the entity types in general, see the [README](../README.md#-supported-entities).
 
-**Tested with:** integration v0.42.0, Comexio IO-Server Gen3, Comexio firmware 11.1.5, on one installation. All tests during development run on a Comexio IO-Server Gen3. Modules are listed by their type as Comexio shows it on its IO page, not by the name you give them.
+**Tested with:** integration v0.50.0-rc2, Comexio IO-Server Gen3, Comexio firmware 11.1.5, on one installation. All tests during development run on a Comexio IO-Server Gen3. Modules are listed by their type as Comexio shows it on its IO page, not by the name you give them.
 
 How the integration chooses the entity:
 
@@ -78,9 +78,9 @@ These are offline on the test installation, so **no live value or write has ever
 | | `QI1` | W | `sensor` power | ok |
 | **Doorstation** | `PIR1`, `DI1`–`DI3` | digital | `binary_sensor`; `DI1`–`DI3` also as doorbell `event` | ok |
 | | `NameLED1` | digital | `switch` | ok |
-| | `Screenshot1` | 131 | `binary_sensor` | read-only, although Comexio writes it |
+| | `Screenshot1` | 131 | `button` (key press) | unit and HA tests only; takes a screenshot |
 | | camera (not an IO, `/proxy/cam/1/` on the Doorstation's IP) | — | `camera` (still image straight from the Doorstation or over the IO-Server; live stream straight from the Doorstation when opened); `image` Last bell picture and Last motion picture; media browser gallery (media source "Doorstation pictures": per Doorstation, its newest 20 bell and motion pictures) | unit and HA tests only; not yet checked on a real Doorstation (#180) |
-| **Touchpanel**, **Touchpanel-2G** | `DisplayOn1` | digital | `switch` | ok |
+| **Touchpanel**, **Touchpanel-2G** | `DisplayOn1` | digital | `button` (key press) | ok as a switch; as a button not yet checked |
 | | `Bright1`, `Volume1` | 28 (%) | `sensor` | read-only |
 | | `Signal1`, `Mute1` | 6 | `binary_sensor` | read-only |
 | **Touchpanel** | `PIR1` | digital | `binary_sensor` | ok |
@@ -88,8 +88,9 @@ These are offline on the test installation, so **no live value or write has ever
 | | `R`, `G`, `B` | 111 | `sensor` | read-only |
 | | `S1`–`S3`, `Alarm1`, `LightMute1` | 6 | `binary_sensor` | read-only |
 | **Dali Bridge** | `DG1`–`DG16` | 119 (0–100) | `sensor` without unit | read-only |
-| **Multiroom-Server** | `Next1`, `Prev1`, `Play1`, `Pause1` | digital | `switch` (outlet) | ok, a button would fit better |
-| | `NOSLP1`, `Toggle1`, `Alarm1`, `Bell1`, `Wake1`, `Custom1` | 3 | `binary_sensor` | read-only |
+| **Multiroom-Server** | `Next1`, `Prev1`, `Play1`, `Pause1` | digital | `button` (key press) | ok as a switch; as a button not yet checked |
+| | `Toggle1` | 3 | `button` (key press) | unit and HA tests only |
+| | `NOSLP1`, `Alarm1`, `Bell1`, `Wake1`, `Custom1` | 3 | `binary_sensor` | read-only |
 | | `CurVol1` | 56 (%) | `sensor` | read-only |
 
 "Read-only, although Comexio writes it" applies to every IO marked read-only in this table: Comexio flags them as outputs, but their identifier starts with neither `Q` nor `I` and their IO type counts as an input.
@@ -119,7 +120,7 @@ The sensors of Comexio's 1-Wire bus are read-only. Their values arrive only by p
 
 Welche Comexio-Erweiterungen, Quickbus-Geräte und 1-Wire-Sensoren mit dieser Integration funktionieren und wie weit sie jeweils getestet sind. Die Entitätstypen allgemein stehen in der [README](../README.md#-unterstützte-entitäten).
 
-**Getestet mit:** Integration v0.42.0, Comexio IO-Server Gen3, Comexio-Firmware 11.1.5, auf einer Installation. Alle Tests während der Entwicklung laufen auf einem Comexio IO-Server Gen3. Die Module stehen hier mit ihrem Typ, wie ihn Comexio auf der IO-Seite anzeigt, nicht mit dem selbst vergebenen Namen.
+**Getestet mit:** Integration v0.50.0-rc2, Comexio IO-Server Gen3, Comexio-Firmware 11.1.5, auf einer Installation. Alle Tests während der Entwicklung laufen auf einem Comexio IO-Server Gen3. Die Module stehen hier mit ihrem Typ, wie ihn Comexio auf der IO-Seite anzeigt, nicht mit dem selbst vergebenen Namen.
 
 So wählt die Integration die Entität:
 
@@ -193,9 +194,9 @@ Diese sind auf der Testinstallation offline, deshalb **wurde noch nie ein Live-W
 | | `QI1` | W | `sensor` Leistung | ok |
 | **Doorstation** | `PIR1`, `DI1`–`DI3` | digital | `binary_sensor`; `DI1`–`DI3` zusätzlich als Klingel-`event` | ok |
 | | `NameLED1` | digital | `switch` | ok |
-| | `Screenshot1` | 131 | `binary_sensor` | nur lesbar, obwohl Comexio ihn beschreibt |
+| | `Screenshot1` | 131 | `button` (Tastendruck) | nur Unit- und HA-Tests; löst einen Screenshot aus |
 | | Kamera (kein IO, `/proxy/cam/1/` unter der IP der Doorstation) | — | `camera` (Standbild direkt von der Doorstation oder über den IO-Server; Live-Stream direkt von der Doorstation beim Öffnen); `image` Letztes Klingelbild und Letztes Bewegungsbild; Galerie im Medienbrowser (Medienquelle „Doorstation pictures“: je Doorstation die neuesten 20 Klingel- und Bewegungsbilder) | nur Unit- und HA-Tests; an einer echten Doorstation noch nicht geprüft (#180) |
-| **Touchpanel**, **Touchpanel-2G** | `DisplayOn1` | digital | `switch` | ok |
+| **Touchpanel**, **Touchpanel-2G** | `DisplayOn1` | digital | `button` (Tastendruck) | ok als Schalter; als Button noch nicht geprüft |
 | | `Bright1`, `Volume1` | 28 (%) | `sensor` | nur lesbar |
 | | `Signal1`, `Mute1` | 6 | `binary_sensor` | nur lesbar |
 | **Touchpanel** | `PIR1` | digital | `binary_sensor` | ok |
@@ -203,8 +204,9 @@ Diese sind auf der Testinstallation offline, deshalb **wurde noch nie ein Live-W
 | | `R`, `G`, `B` | 111 | `sensor` | nur lesbar |
 | | `S1`–`S3`, `Alarm1`, `LightMute1` | 6 | `binary_sensor` | nur lesbar |
 | **Dali Bridge** | `DG1`–`DG16` | 119 (0–100) | `sensor` ohne Einheit | nur lesbar |
-| **Multiroom-Server** | `Next1`, `Prev1`, `Play1`, `Pause1` | digital | `switch` (outlet) | ok, ein Button würde besser passen |
-| | `NOSLP1`, `Toggle1`, `Alarm1`, `Bell1`, `Wake1`, `Custom1` | 3 | `binary_sensor` | nur lesbar |
+| **Multiroom-Server** | `Next1`, `Prev1`, `Play1`, `Pause1` | digital | `button` (Tastendruck) | ok als Schalter; als Button noch nicht geprüft |
+| | `Toggle1` | 3 | `button` (Tastendruck) | nur Unit- und HA-Tests |
+| | `NOSLP1`, `Alarm1`, `Bell1`, `Wake1`, `Custom1` | 3 | `binary_sensor` | nur lesbar |
 | | `CurVol1` | 56 (%) | `sensor` | nur lesbar |
 
 „Nur lesbar“ heißt in dieser Tabelle immer: Comexio führt den IO als Ausgang, sein Bezeichner beginnt aber weder mit `Q` noch mit `I`, und sein IO-Typ zählt als Eingang.

@@ -30,6 +30,8 @@ from aiocomexio import (
     CreatedFunctionPlan,
     DoorstationPicture,
     IoAddress,
+    OsUpdate,
+    OsUpdateStatus,
     PlacedModuleBlock,
     RawConfig,
     SystemInfo,
@@ -6753,6 +6755,52 @@ class ComexioAPI:
         except ComexioError as err:
             _LOGGER.warning("Extension firmware check failed: %s", err)
             return []
+
+    async def check_os_update(self) -> OsUpdate | None:
+        """Ask Comexio which OS release its update server offers (os_update_hint.py); None when it cannot say.
+
+        The request takes about 8 s and Comexio serialises requests, so it belongs to the coordinator's own
+        schedule, never to a poll. A failure is a warning (rare, and the next scheduled check tries again).
+        """
+        try:
+            return await self._read_logged_in(ComexioClient.check_os_update)
+        except ComexioError as err:
+            _LOGGER.warning("OS update check failed (%s: %s)", type(err).__name__, one_line(str(err)[:200]))
+            return None
+
+    async def start_os_update(self) -> None:
+        """Start the installation of the offered OS release, once (os_update_install.py).
+
+        Raises what aiocomexio raises; no login and no repetition here: the start is not idempotent.
+        """
+        await self.client.start_os_update()
+
+    async def os_update_status(self) -> OsUpdateStatus:
+        """Whether Comexio is installing an OS update, and its progress text; raises ComexioError."""
+        return await self._read_logged_in(ComexioClient.get_os_update_status)
+
+    async def os_server_version(self) -> str:
+        """The version text Comexio reports for itself; raises ComexioError."""
+        return await self._read_logged_in(ComexioClient.get_server_version)
+
+    async def download_configuration(self) -> bytes:
+        """The configuration file Comexio offers for download (config_backup.py); raises ComexioError.
+
+        One attempt (after a new login when the session lapsed), no repetition. The file holds the installation's
+        passwords: its content is never logged, never part of an error text.
+        """
+        return await self._read_logged_in(ComexioClient.download_configuration)
+
+    async def _read_logged_in[T](self, read: Callable[[ComexioClient], Awaitable[T]]) -> T:
+        """read(client), after one new login when the session lapsed (the restart of an OS update ends it)."""
+        generation = self._login_generation
+        try:
+            return await read(self.client)
+        except ComexioAuthenticationError:
+            if self.session_is_gone or not await self._full_login(generation):
+                raise
+            # self.client, read again: the login may have rebuilt it.
+            return await read(self.client)
 
     def close(self, *, immediately: bool = False) -> None:
         """Take the main session and the dedicated preview session, if one was ever opened, out of use.

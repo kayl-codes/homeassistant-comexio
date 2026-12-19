@@ -34,21 +34,26 @@ from aiocomexio import (
     ComexioConnectionError,
     ComexioDataError,
     ComexioError,
+    fetch_release_notes,
 )
+from aiocomexio.config import clean_value
 from aiocomexio.function_plan import build_source_id_translation, plan_hash, render_plan_svg, snapshot_label_maps
 from aiocomexio.onewire import OneWireStatus
 from aiocomexio.webio import WEBIO_PROTOCOL_HTTPS, quickbus_command_name
 import aiohttp
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
+from homeassistant.helpers.json import json_dumps
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util, slugify
+from homeassistant.util.json import json_loads
 
 from .api import SYSTEM_INFO_CERTIFICATE_CHANGED, ComexioAPI, SystemInfoReading
 from .certificate import async_clear_certificate_changed
@@ -71,6 +76,7 @@ from .cleanup_scope import (
     trigger_sources_by_category,
     webio_classes_in_scope,
 )
+from .config_backup import ConfigBackup
 from .const import (
     BUS_LOAD_FAIL_STREAK_THRESHOLD,
     BUS_LOAD_POLL_INTERVAL_SEC,
@@ -82,6 +88,7 @@ from .const import (
     CASCADE_POST_RESTART_SETTLE_SEC,
     CASCADE_POST_STOP_WAIT_SEC,
     CASCADE_RECOVERY_DROP_PCT,
+    CERTIFICATE_CHANGED_MSG,
     CONF_API_PASSWORD,
     CONF_API_USERNAME,
     CONF_BUS_WATCHDOG_AUTO_REBOOT,
@@ -125,6 +132,9 @@ from .const import (
     EVENT_PLAN_VALUE,
     FIRMWARE_CHECK_HOUR,
     FIRMWARE_CHECK_MINUTE,
+    FIRST_POLL_RETRY_MAX_SEC,
+    FIRST_POLL_RETRY_SEC,
+    FULL_SETUP_ENTRIES,
     FUNCTION_PLAN_BACKUP_CYCLE_TIMEOUT_SEC,
     FUNCTION_PLAN_BULK_LOAD_FAIL_NOTIFY_THRESHOLD,
     FUNCTION_PLAN_CHECK_BULK_LOAD_MIN_MISSES,
@@ -167,12 +177,19 @@ from .const import (
     ISSUE_WEBHOOK_COMMANDS_STUCK,
     ISSUE_WEBHOOK_RESTART,
     KNX_DPT_AUTOTAG_MAX_RETRIES,
+    LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_CONNECTION,
     LOGIN_ERROR_REJECTED,
+    LOGIN_REJECTED_MSG,
     MARKER_READ_ONLY_SUFFIX,
     ONEWIRE_DATA_KEY,
     ONEWIRE_PENDING_VALUES_MAX,
     ONEWIRE_SAVED_CONFIG_UNREADABLE_LOG_MSG,
+    OS_UPDATE_CHECK_HOURS,
+    OS_UPDATE_CHECK_LAST_WEEKDAY,
+    OS_UPDATE_FIRST_CHECK_DELAY_SEC,
+    OS_UPDATE_RETRY_DELAY_SEC,
+    OS_UPDATE_RETRY_MAX,
     PLAN_FAILURE_AFTER_GONE_MEMBER,
     PLAN_FAILURE_NOT_RESOLVED,
     PLAN_FAILURE_OFF_CANVAS,
@@ -193,6 +210,9 @@ from .const import (
     SYSTEM_INFO_FAIL_STREAK_THRESHOLD,
     UNINSTALL_CLEANUP_PROGRESS_EVERY,
     UPTIME_POLL_INTERVAL_SEC,
+    VALUES_REFRESH_BLOCKED_MSG,
+    VALUES_REFRESH_FAILED_MSG,
+    VALUES_REFRESH_UNREACHABLE_MSG,
     WATCHDOG_HISTORY_MAX_ENTRIES,
     WEBHOOK_ADDRESS_AUTO,
     WEBHOOK_EARLY_ONEWIRE_LOG_MSG,
@@ -309,6 +329,8 @@ from .orphaned_statistics import (
     legacy_statistic_prefixes,
     stable_statistic_id_pattern,
 )
+from .os_update_hint import OsUpdateHint
+from .os_update_install import async_adopt_running_os_update
 from .plan_watchdog import (
     ACTION_RESTORE,
     ACTION_START,
@@ -829,6 +851,24 @@ SAVED_FIRMWARE_KEY = "comexio_version"
 SAVED_FIRMWARE_HOST_KEY = "comexio_version_host"
 
 
+# The parts of the imported data the entities and devices are built from.
+_ENTITY_SOURCE_KEYS = (
+    "markers",
+    "io",
+    IGNORED_TYPE_IO_DATA_KEY,
+    "knx",
+    QUICKBUS_IO_DATA_KEY,
+    ONEWIRE_DATA_KEY,
+    "extensions",
+)
+
+
+def _entity_sources(config: dict[str, Any], conf: dict[str, Any]) -> dict[str, Any]:
+    """A saved config narrowed to what the entities are built from, in the shape a store gives back."""
+    data = _imported_data(config, conf)
+    return {key: json_loads(json_dumps(data[key])) for key in _ENTITY_SOURCE_KEYS}
+
+
 def saved_config_store(hass: HomeAssistant, entry_id: str) -> Store:
     """The store of the config the last scraped poll saved for this entry (#250).
 
@@ -1287,11 +1327,24 @@ def _previous_vanished_name(previous: set[tuple[int, str]], fub_id: int) -> str:
     return next(iter(names)) if len(names) == 1 else unnamed_plan_label(fub_id)
 
 
+def mark_full_setup(hass: HomeAssistant, entry_id: str) -> None:
+    """Have the next setup of this entry run its full poll up front instead of in the background.
+
+    For every reload of the integration's own: what it reloads for has to be in the entities when it is done. A
+    reload without this mark is one by the user and sets up in two stages.
+    """
+    hass.data.setdefault(FULL_SETUP_ENTRIES, set()).add(entry_id)
+
+
 class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator to manage data fetching and state updates with Type-Audit."""
 
     # HA types it ConfigEntry | None; this coordinator always gets its entry in __init__.
     config_entry: ConfigEntry
+
+    # First stage of a start with Home Assistant: the data is the saved config plus the live values, and the
+    # first scraped poll is still to come (see async_start_from_saved_states).
+    first_poll_pending: bool = False
 
     # Plans the ignored-source audit of this poll loaded live, so the KNX audit reuses what the
     # marker audit fetched instead of a second bulk request. None outside that audit block; only
@@ -1319,6 +1372,13 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.doorstation_function_plan_hint = DoorstationFunctionPlanHint(hass, self.server_id, entry.entry_id)
         # Start (monotonic) of the poll whose result the hint holds: an older poll that ends later must not undo it.
         self._doorstation_function_plan_hint_poll_start = float("-inf")
+        self.os_update_hint = OsUpdateHint(hass, self.server_id)
+        self.config_backup = ConfigBackup(hass, entry.entry_id, self.server_id)
+        self._os_update_check_running = False
+        self._os_update_state_unknown = False  # the last check could not tell whether Comexio installs right now
+        self._os_update_retries = 0
+        self._os_update_retry: CALLBACK_TYPE | None = None
+        self._os_update_cancelled = False  # the check was cancelled: no retry may be set any more
         self.function_plan_backup = FunctionPlanBackupManager(hass, self.server_id, self.function_plan_catalog)
         # Webhook target address of this HA instance; caches the slow homeassistant.<domain> search
         # so the audit on every poll and the sync button don't repeat it.
@@ -1679,6 +1739,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Set while _async_update_data runs: its $Fubs read brings the run states anyway, and
         # Comexio serializes requests, so the run-state poll stays out of its way.
         self._full_poll_running = False
+        # Held while the "Update values" button reads the live values; a second press meanwhile reads nothing.
+        self._values_refresh_lock = asyncio.Lock()
         # Number of _async_update_data runs under way, their awaits after the fetch included (settling the old webhook
         # id, saving the config): until the last one returns, the scrape flags already describe data that `self.data`
         # does not hold yet. A count, not a flag: a direct async_refresh() can overlap the scheduled poll.
@@ -1732,6 +1794,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch configuration and perform smart audit including Type-Checks."""
+        await self._async_wait_for_values_refresh()
         self._poll_overlap = bool(self._polls_open)
         self._polls_open += 1
         try:
@@ -1746,6 +1809,16 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         finally:
             # No await between this and Home Assistant storing the returned data in `self.data`.
             self._polls_open -= 1
+
+    async def _async_wait_for_values_refresh(self) -> None:
+        """Wait until an "Update values" read has ended, so a poll never runs beside it.
+
+        Both clear the webhook dirty sets (R1) and write the live values of the same data. The lock is let go again
+        at once: the poll's own start follows without an await, and the button refuses while a poll runs, so no
+        second read slips in between. Two polls still overlap as before (they do not take the lock).
+        """
+        await self._values_refresh_lock.acquire()
+        self._values_refresh_lock.release()
 
     async def _async_run_update(self) -> dict[str, Any]:
         """Body of _async_update_data, run while _polls_open counts it."""
@@ -1777,6 +1850,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._update_doorstation_function_plan_hint(
                     data.get("io", []), options_at_poll, poll_start, scraped=scraped
                 )
+                self.os_update_hint.installed_version_changed(self.api.comexio_version, scraped=scraped)
         except _PollMetAnotherCertificate as err:
             return self._keep_data_through_certificate_change(err)
         except UNREACHABLE_ERRORS as err:
@@ -1806,6 +1880,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._clear_certificate_changed()
             await self._async_settle_legacy_webhook_id()
             await self._async_save_config_or_keep_onewire_status(onewire_status_before)
+            # After the steps above: a poll that failed in one of them leaves the first poll still to come.
+            self.first_poll_pending = False
         # _polled_plan_ids is set only once $Fubs was read, and a failing poll raises before this,
         # so it does not depend on _last_poll_scraped ($FubModules, which the audit needs).
         if self._polled_plan_ids is not None:
@@ -2252,7 +2328,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _track_offline_extensions(self, io_items: list[dict[str, Any]]) -> None:
         """Track offline extensions and log transitions."""
         new_offline = {io["ext_name"] for io in io_items if io.get("offline")}
-        if self.offline_extensions is None:
+        if self.offline_extensions is None or self.first_poll_pending:
             # Startup: initialize silently — modules may be intentionally decommissioned.
             if new_offline:
                 _LOGGER.info("[%s] Extensions already offline at startup: %s", self.server_id, new_offline)
@@ -3621,7 +3697,9 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _unload_must_wait(self) -> bool:
         """Whether a sync (or cleanup) or a restore runs that no reload holding the restores off has ended yet."""
-        busy = self.in_sync or self._sync_lock.locked() or self._restore_lock.locked()
+        # An OS update holds the sync lock for many minutes and Comexio installs it on its own: not waited for.
+        sync_locked = self._sync_lock.locked() and not self.os_update_hint.installing
+        busy = self.in_sync or sync_locked or self._restore_lock.locked()
         return busy and not self._restores_held_for_reload
 
     def _auto_backup_held_back(self, generation: int) -> bool:
@@ -5572,7 +5650,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             self._io_real_value_ids.add(io["id"])
             self._webhook_updated_io_ids.add(io["id"])  # R1: mark as received during possible fetch
-            if self.started_from_saved_config and io["ext_name"] in (offline := self.offline_extensions or set()):
+            if self.awaiting_poll and io["ext_name"] in (offline := self.offline_extensions or set()):
                 # Saved as offline but reading, so it is back; no poll corrects the saved flag before the full setup.
                 self._handle_offline_extension_transitions(offline - {io["ext_name"]})
         return previous
@@ -5952,7 +6030,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         that is missing or unreadable leaves the api without any, as before; it never fails the setup.
         """
         try:
-            # See async_start_from_saved_config for what the load raises.
+            # See _async_load_saved_data for what the load raises.
             stored = await self._saved_config_store.async_load()
         except (HomeAssistantError, OSError, NotImplementedError) as err:
             _LOGGER.warning(ONEWIRE_SAVED_CONFIG_UNREADABLE_LOG_MSG, self.server_id, repr(err))
@@ -5971,23 +6049,26 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._saved_firmware = firmware
         self.api.seed_onewire_items(stored.get(ONEWIRE_DATA_KEY, []))
 
-    async def async_start_from_saved_config(self) -> bool:
-        """Take the config the last scraped poll saved as this setup's data, read only (#250).
+    @property
+    def awaiting_poll(self) -> bool:
+        """True while the data comes from the saved config and no scraped poll has filled it since."""
+        return self.started_from_saved_config or self.first_poll_pending
 
-        For a setup that meets another certificate than the pinned one: nothing goes out to that server, so the
-        entities come from what Comexio last said, without a value until it pushes one. Webhook pushes keep them up
-        to date; writes fail with the certificate as their cause. False when nothing usable was saved.
+    async def _async_load_saved_data(self) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The saved config and the data it stands for with this entry's options; None when nothing usable was saved.
+
+        The data is a copy: values written into its items never reach the stored config.
         """
         try:
             # A store of a newer version (after a downgrade) raises NotImplementedError: no migration back; a file
             # HA cannot read raises HomeAssistantError or OSError.
             stored = await self._saved_config_store.async_load()
             if stored is None:
-                return False
+                return None
             if not is_saved_config(stored):
                 raise TypeError("not a saved config")
             conf = {**self.config_entry.data, **self.config_entry.options}
-            data = _imported_data(stored, conf)
+            data = copy.deepcopy(_imported_data(stored, conf))
             self._index_ios(data)
         except (
             HomeAssistantError,
@@ -5998,18 +6079,21 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             TypeError,
             ValueError,
         ) as err:
-            # False keeps the setup retrying (ConfigEntryNotReady) instead of failing it for good.
+            # None keeps the setup going the way without a saved config instead of failing it for good.
             _LOGGER.warning(
                 "[%s] Saved Comexio config is unreadable (%r); it cannot stand in for Comexio",
                 self.server_id,
                 err,
                 exc_info=True,
             )
-            return False
+            return None
+        return stored, data
+
+    def _publish_saved_data(self, stored: dict[str, Any], data: dict[str, Any]) -> None:
+        """Make the saved config's data this setup's data, in place of the first refresh."""
+        conf = {**self.config_entry.data, **self.config_entry.options}
         self.cover_keywords = parse_keyword_list(conf.get(CONF_COVER_KEYWORDS, DEFAULT_COVER_KEYWORDS))
-        # A copy of the saved sensors (the stored config stays as saved): a reading pushed while the login failed on
-        # the certificate waits in _onewire_values and goes onto its sensor like after a poll.
-        data[ONEWIRE_DATA_KEY] = [dict(sensor) for sensor in data[ONEWIRE_DATA_KEY]]
+        # A reading pushed meanwhile waits in _onewire_values and goes onto its sensor like after a poll.
         self._merge_onewire_values(data[ONEWIRE_DATA_KEY])
         self.data = data
         # The unfiltered list, as the api keeps it: the import_onewire option is applied to what it returns.
@@ -6018,6 +6102,17 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_update_success = True
         self.last_exception = None
         self._saved_config = stored
+
+    async def async_start_from_saved_config(self) -> bool:
+        """Take the config the last scraped poll saved as this setup's data, read only (#250).
+
+        For a setup that meets another certificate than the pinned one: nothing goes out to that server, so the
+        entities come from what Comexio last said, without a value until it pushes one. Webhook pushes keep them up
+        to date; writes fail with the certificate as their cause. False when nothing usable was saved.
+        """
+        if (loaded := await self._async_load_saved_data()) is None:
+            return False
+        self._publish_saved_data(*loaded)
         self.started_from_saved_config = True
         self._reading_through_certificate_change = True
         _LOGGER.warning(
@@ -6027,6 +6122,174 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.server_id,
         )
         return True
+
+    async def async_start_from_saved_states(self) -> bool:
+        """First stage of a start with Home Assistant: the saved config plus one read of the live values.
+
+        The full poll follows in the background (async_run_first_poll). False when nothing usable was saved, the
+        live values could not be read (Comexio gave none for the markers, KNX objects or IOs, or answered with another
+        certificate): the setup then runs the first refresh before anything else, as without a saved config.
+        """
+        started = time.monotonic()
+        if (loaded := await self._async_load_saved_data()) is None:
+            return False
+        stored, data = loaded
+        try:
+            answered = await self._async_apply_saved_live_states(data)
+        except (_PollMetAnotherCertificate, KeyError, TypeError, ValueError) as err:
+            _LOGGER.warning(
+                "[%s] No live values for the saved config (%r); reading Comexio in full", self.server_id, err
+            )
+            self.offline_extensions = None
+            return False
+        if not answered:
+            # Entities that are available but unknown would hide an unreachable Comexio; the polled start reports it.
+            _LOGGER.warning(
+                "[%s] Comexio gave no live values for the saved config; reading Comexio in full", self.server_id
+            )
+            self.offline_extensions = None
+            return False
+        self._publish_saved_data(stored, data)
+        self.first_poll_pending = True
+        _LOGGER.info(
+            "[%s] Set up from the saved config and the live values in %.1f s; the full poll follows",
+            self.server_id,
+            time.monotonic() - started,
+        )
+        return True
+
+    async def _async_apply_saved_live_states(self, data: dict[str, Any], *, keep_known: bool = False) -> bool:
+        """Live values of the markers, KNX objects and IOs onto the items of `data`.
+
+        A saved config holds no values, so an item Comexio gave none for is unknown. keep_known (the "Update values"
+        button, on the live data) leaves such an item at its last value. False when Comexio answered no values at all.
+        """
+        mismatches_before = self.api.certificate_mismatch_count
+        max_ids = [max((int(item["id"]) for item in data[key]), default=0) for key in ("markers", "knx")]
+        markers = knx = None
+        if any(max_ids):
+            markers, knx = await self.api.get_live_states(*max_ids)
+            self._fail_poll_on_certificate_mismatch(mismatches_before)
+        self._set_live_values(data["markers"], markers or {}, keep_known)
+        self._set_live_values(data["knx"], knx or {}, keep_known)
+        ios = [*data["io"], *data[QUICKBUS_IO_DATA_KEY]]
+        await self._async_apply_io_live_states(ios, mismatches_before)
+        self._merge_polled_states(data)
+        self._merge_polled_knx_states(data["knx"], knx or {})
+        return (markers is not None or not any(max_ids)) and not (ios and self._io_live_fetch_failing)
+
+    @staticmethod
+    def _set_live_values(items: list[dict[str, Any]], live: dict[str, Any], keep_known: bool) -> None:
+        """The live value onto each item Comexio gave one for; the others become unknown unless keep_known."""
+        for item in items:
+            if item["id"] in live:
+                item["value"] = clean_value(live[item["id"]])
+            elif not keep_known:
+                item["value"] = None
+
+    def _values_refresh_blocked(self) -> bool:
+        """Whether the live values cannot be read on their own now: a sync, restore or full poll runs, or the setup
+        reads only the saved config because Comexio presents another certificate than the pinned one."""
+        return self.started_from_saved_config or self._poll_or_write_running()
+
+    async def _async_read_refreshed_values(self) -> str | None:
+        """The read of "Update values", once more after a new login. None when Comexio answered, else why not."""
+        if await self._async_apply_saved_live_states(self.data, keep_known=True):
+            return None
+        # The live read does not log in, and the last poll may be long ago: a lapsed admin session (login()
+        # leaves a working one alone) is the likeliest cause, so read once more.
+        if not await self.api.login():
+            reasons = {
+                LOGIN_ERROR_REJECTED: LOGIN_REJECTED_MSG,
+                LOGIN_ERROR_CERTIFICATE: CERTIFICATE_CHANGED_MSG,
+                LOGIN_ERROR_CONNECTION: VALUES_REFRESH_UNREACHABLE_MSG,
+            }
+            return reasons.get(self.api.last_login_error, VALUES_REFRESH_FAILED_MSG)
+        # A sync, restore or full poll may have started during the login.
+        if self._values_refresh_blocked():
+            return VALUES_REFRESH_BLOCKED_MSG
+        if await self._async_apply_saved_live_states(self.data, keep_known=True):
+            return None
+        # The IO read logs a repeated failure at DEBUG only, so the message's "see the log" needs a line of its own.
+        _LOGGER.warning(
+            "[%s] Comexio gave no values for some or all items (IO read error: %s)",
+            self.server_id,
+            self.api.io_live_fetch_error or "none, the marker/KNX read gave nothing",
+        )
+        return VALUES_REFRESH_FAILED_MSG
+
+    async def async_refresh_live_values(self) -> dict[str, int]:
+        """Read the live values of markers, KNX objects and IOs once, without scraping the config ("Update values").
+
+        The count of each kind that is shown. Raises HomeAssistantError when nothing can be read now
+        (VALUES_REFRESH_BLOCKED_MSG: also while another press is reading, and when a sync or poll started during the
+        new login), the new login did not work (LOGIN_REJECTED_MSG, CERTIFICATE_CHANGED_MSG,
+        VALUES_REFRESH_UNREACHABLE_MSG) or Comexio gave no values (VALUES_REFRESH_FAILED_MSG). What Comexio did
+        answer is applied, the rest keeps its last value.
+        """
+        if not self.data or self._values_refresh_blocked() or self._values_refresh_lock.locked():
+            raise HomeAssistantError(VALUES_REFRESH_BLOCKED_MSG)
+        async with self._values_refresh_lock:
+            # A poll that waited for the lock starts as soon as it is free: look again before reading beside it.
+            if self._values_refresh_blocked():
+                raise HomeAssistantError(VALUES_REFRESH_BLOCKED_MSG)
+            # R1: a push during the reads below wins over their (older) answer.
+            self._webhook_updated_markers.clear()
+            self._webhook_updated_io_ids.clear()
+            self._webhook_updated_knx_ids.clear()
+            try:
+                failure = await self._async_read_refreshed_values()
+            except _PollMetAnotherCertificate as err:
+                raise HomeAssistantError(str(err)) from err
+            # Also after a half answer: what was read is in the data already and goes to the entities.
+            # Only a complete read proves Comexio reachable and may undo a failed poll.
+            publish = self.async_update_listeners if failure else self._async_publish_pushed_value
+            publish()
+            self.schedule_plan_preview_refresh()
+            if failure:
+                raise HomeAssistantError(failure)
+            return {
+                "markers": len(self.data["markers"]),
+                "knx": len(self.data["knx"]),
+                "io": len(self.data["io"]) + len(self.data[QUICKBUS_IO_DATA_KEY]),
+            }
+
+    async def async_run_first_poll(self) -> bool:
+        """Second stage of the start: the first full poll, tried again until one has read the config.
+
+        False when the entry unloads or Comexio refused the credentials (HA then asks for new ones).
+        """
+        delay = FIRST_POLL_RETRY_SEC
+        failures = 0
+        while self.first_poll_pending and not self.unloading:
+            await self.async_refresh()
+            if not self.first_poll_pending or isinstance(self.last_exception, ConfigEntryAuthFailed):
+                break
+            failures += 1
+            # One warning per streak: the entities show the saved config meanwhile and the gates only say "later".
+            _LOGGER.log(
+                logging.WARNING if failures == 1 else logging.DEBUG,
+                "[%s] The first poll failed (%s), attempt %d; tried again in %s s",
+                self.server_id,
+                type(self.last_exception).__name__ if self.last_exception else "no data read",
+                failures,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, FIRST_POLL_RETRY_MAX_SEC)
+        return not self.first_poll_pending
+
+    @property
+    def saved_config_data(self) -> dict[str, Any] | None:
+        """The config as the last scraped poll saved it (or as the setup read it), without live values."""
+        return self._saved_config
+
+    def changed_entity_sources(self, before: dict[str, Any]) -> list[str]:
+        """The parts of the config the entities are built from that differ between `before` and the saved one now."""
+        conf = {**self.config_entry.data, **self.config_entry.options}
+        old = _entity_sources(before, conf)
+        new = _entity_sources(self._saved_config or before, conf)
+        return [key for key in _ENTITY_SOURCE_KEYS if old[key] != new[key]]
 
     async def async_load_watchdog_history(self) -> None:
         """Restore the persisted Bus-Load-Watchdog event history (called once at setup)."""
@@ -6126,6 +6389,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         bypasses the version gate (manual button press) — the endpoint's physical risk itself
         is unchanged either way. Returns whether the API call actually ran.
         """
+        if self.os_update_hint.installing:  # the check can interrupt outputs and reads a Comexio mid-update
+            return False
         current_version = self.api.comexio_version
         if not force and (current_version is None or current_version == self._last_checked_fw_version):
             return False
@@ -6147,6 +6412,96 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         warns it can briefly interrupt extension outputs. Returns whether the API call ran.
         """
         return await self._async_firmware_check_tick(force=True)
+
+    def async_start_os_update_check(self):
+        """Start the check for a newer Comexio OS release (os_update_hint.py); returns the cancel callback.
+
+        Runs at OS_UPDATE_CHECK_HOURS on Monday to Friday, and once OS_UPDATE_FIRST_CHECK_DELAY_SEC after the
+        start on any weekday: the offer is not persistent, so without that a restart would hide an open update
+        until the next working day. The request takes about 8 s and Comexio answers requests in order, so it
+        never runs inside a poll.
+        """
+        self.os_update_hint.remove_legacy_repair()
+        cancel_time = async_track_time_change(
+            self.hass, self._async_os_update_check_tick, hour=OS_UPDATE_CHECK_HOURS, minute=0, second=0
+        )
+        cancel_first = async_call_later(self.hass, OS_UPDATE_FIRST_CHECK_DELAY_SEC, self._async_os_update_first_check)
+
+        @callback
+        def cancel() -> None:
+            self._os_update_cancelled = True
+            cancel_time()
+            cancel_first()
+            if self._os_update_retry is not None:
+                self._os_update_retry()
+                self._os_update_retry = None
+
+        return cancel
+
+    async def _async_os_update_check_tick(self, now: datetime) -> None:
+        """The scheduled check: working days only (the time pattern itself cannot tell weekdays apart)."""
+        if dt_util.as_local(now).weekday() > OS_UPDATE_CHECK_LAST_WEEKDAY:
+            return
+        await self._async_check_os_update()
+
+    async def _async_os_update_first_check(self, _now: datetime) -> None:
+        """The check after the start, tried again while it cannot tell whether Comexio installs right now.
+
+        That is the moment an installation from before a reload or restart has to be adopted.
+        """
+        self._os_update_retry = None
+        if self._os_update_retries and not self._os_update_state_unknown:  # a scheduled check settled it meanwhile
+            return
+        if self._os_update_check_running:  # a scheduled check is at it: look again later, not counted as a try
+            self._retry_os_update_check()
+            return
+        try:
+            await self._async_check_os_update()
+        except Exception:  # the retry has to follow
+            _LOGGER.exception("[%s] OS update check failed", self.server_id)
+        # An installation started from the update entity meanwhile is followed.
+        if not self._os_update_state_unknown or self.os_update_hint.installing or self.unloading:
+            return
+        if self._os_update_retries >= OS_UPDATE_RETRY_MAX:
+            _LOGGER.warning(
+                "[%s] Whether Comexio installs an OS update is still not known; a running one is not followed before "
+                "the next scheduled check",
+                self.server_id,
+            )
+            return
+        self._os_update_retries += 1
+        self._retry_os_update_check()
+
+    def _retry_os_update_check(self) -> None:
+        if not (self.unloading or self._os_update_cancelled):
+            self._os_update_retry = async_call_later(
+                self.hass, OS_UPDATE_RETRY_DELAY_SEC, self._async_os_update_first_check
+            )
+
+    @_skip_when_connections_closed
+    async def _async_check_os_update(self) -> None:
+        """Ask Comexio for the offered OS version and let the hint take or clear the offer."""
+        if self._os_update_check_running or self.os_update_hint.installing:
+            return
+        self._os_update_check_running = True
+        try:
+            self._os_update_state_unknown = True
+            update = await self.api.check_os_update()
+            if update is not None:
+                compared = await self.os_update_hint.async_update(
+                    update.release_version, self.api.comexio_version, self._async_fetch_os_release_notes
+                )
+                adopted = await async_adopt_running_os_update(self.hass, self)
+                self._os_update_state_unknown = not (compared and adopted)
+        finally:
+            self._os_update_check_running = False
+
+    async def _async_fetch_os_release_notes(self, version: str) -> tuple[str, ...]:
+        """The release notes of one version from the manufacturer's page, over Home Assistant's own session.
+
+        Never the Comexio session: it carries the admin login cookie, which must not go to another host.
+        """
+        return await fetch_release_notes(async_get_clientsession(self.hass), version)
 
     def async_start_webio_range_check(self):
         """Start the nightly Web-IO analog range-check gate; returns the cancel callback.
@@ -6402,6 +6757,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         security = self.api.webhook_security
         if security is None or not self.data or self.unloading:
             return WEBHOOK_MIGRATION_SKIPPED
+        if self._first_poll_blocks("the webhook migration"):
+            return WEBHOOK_MIGRATION_SKIPPED
         if not await self._async_resolve_webhook_target_for_nightly_run():
             return WEBHOOK_MIGRATION_SKIPPED
         return await self._async_run_webhook_migration(security)
@@ -6506,9 +6863,16 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ", ".join(one_line(name) for name in stuck[:WEBHOOK_STUCK_LISTED]),
             )
 
+    def _first_poll_blocks(self, what: str) -> bool:
+        """Whether the first full poll is still pending, which `what` waits for (said in the log)."""
+        if self.first_poll_pending:
+            _LOGGER.info("[%s] The first poll has not finished: skipping %s", self.server_id, what)
+        return self.first_poll_pending
+
     def _range_check_blocked(self) -> bool:
-        """The entry unloads, or a sync or a function plan restore runs (the latter logged): no resolve, no write."""
-        if self.unloading:
+        """The entry unloads, the first poll is pending, or a sync or a function plan restore runs (the latter
+        logged): no resolve, no write."""
+        if self.unloading or self._first_poll_blocks("the Web-IO range check"):
             return True
         if self._sync_lock.locked() or self._restore_lock.locked():
             _LOGGER.warning(
@@ -6544,6 +6908,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         security = self.api.webhook_security
         if security is None or not self.data or self.unloading:
+            return WEBHOOK_MIGRATION_SKIPPED
+        if self._first_poll_blocks("the webhook migration"):
             return WEBHOOK_MIGRATION_SKIPPED
         if self._webhook_migration_cannot_start():
             return WEBHOOK_MIGRATION_SKIPPED
@@ -7147,9 +7513,13 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and self._plan_run_state_missed.get(fub_id, 0) < FUNCTION_PLAN_RUN_STATE_FAIL_STREAK_THRESHOLD
         )
 
+    def _poll_or_write_running(self) -> bool:
+        """Whether a sync, repair, restore or full poll runs."""
+        return self.in_sync or self._full_poll_running or self._sync_lock.locked() or self._restore_lock.locked()
+
     def _plan_run_state_poll_blocked(self) -> bool:
         """Whether a sync, repair, restore or full poll runs — the run-state fetch waits for it."""
-        return self.in_sync or self._full_poll_running or self._sync_lock.locked() or self._restore_lock.locked()
+        return self._poll_or_write_running()
 
     @_skip_when_connections_closed
     async def _async_plan_run_state_tick(self, _now: datetime | None = None) -> None:
@@ -8578,7 +8948,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         if (now - self._watchdog_started_at).total_seconds() < BUS_LOAD_STARTUP_GRACE_SEC:
             return
-        if self._watchdog_lock.locked():
+        if self._watchdog_lock.locked() or self.os_update_hint.installing:  # never a reboot into an OS update
             return
         if self._watchdog_cooldown_until and now < self._watchdog_cooldown_until:
             return
@@ -8660,6 +9030,8 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 baseline,
                 len(plan_map),
             )
+            if await self._async_os_update_runs():
+                return
             if (
                 self._restore_lock.locked()
                 or self._sync_lock.locked()
@@ -8758,6 +9130,14 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         the reboot makes the instance briefly unreachable right after.
         """
         async with self._watchdog_lock:
+            # Checked under the lock, which the start of an OS update refuses: none can begin after this.
+            if self.os_update_hint.installing:
+                _LOGGER.warning(
+                    "[%s] Bus-load watchdog: no emergency reboot while an OS update is installed", self.server_id
+                )
+                return
+            if await self._async_os_update_runs():
+                return
             now = dt_util.utcnow()
             _LOGGER.warning(
                 "[%s] Bus-load watchdog: EMERGENCY threshold (%s%% over %ss) exceeded — "
@@ -8806,6 +9186,31 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "The watchdog will retry on the next bus-load evaluation instead of waiting out "
                 "the normal reboot cooldown.",
             )
+
+    async def _async_os_update_runs(self) -> bool:
+        """Whether Comexio installs an OS update right now, also one this run does not follow.
+
+        Asked before the watchdog restarts anything: nothing here knows of an installation from before a reload or
+        restart, one the following gave up on, or one started in Comexio itself. An unreadable state does not hold
+        the watchdog back.
+        """
+        try:
+            running = (await self.api.os_update_status()).running
+        except ComexioError as err:
+            _LOGGER.warning(
+                "[%s] Bus-load watchdog: whether Comexio installs an OS update is not known, restarting anyway"
+                " (%s: %s)",
+                self.server_id,
+                type(err).__name__,
+                one_line(str(err)[:200]),
+            )
+            return False
+        if running:
+            self._watchdog_cooldown_until = dt_util.utcnow() + timedelta(seconds=CASCADE_COOLDOWN_SEC)
+            _LOGGER.warning(
+                "[%s] Bus-load watchdog: Comexio installs an OS update, nothing is restarted", self.server_id
+            )
+        return running
 
     def _notify_watchdog(self, notification_id: str, title: str, message: str) -> None:
         """Persistent-notification helper for watchdog events, gated on CONF_ENABLE_NOTIFICATIONS."""
@@ -11359,6 +11764,12 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 reason,
             )
             return True
+        if target.os_update_hint.installing:
+            _LOGGER.info(
+                "[%s] Reload requested (%s) waits until the Comexio OS update is no longer followed",
+                self.server_id,
+                reason,
+            )
         async with target._sync_lock, target.restores_held_off():
             await target.async_wait_for_plan_edits()
             # Re-checked under the locks: a sync or cleanup that held them may have reloaded meanwhile
@@ -11376,6 +11787,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     reason,
                 )
                 return True
+            mark_full_setup(self.hass, self.config_entry.entry_id)
             return await self.hass.config_entries.async_reload(self.config_entry.entry_id)
 
     def _schedule_knx_dpt_reload(self, renamed_count: int) -> None:

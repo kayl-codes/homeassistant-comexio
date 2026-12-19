@@ -323,7 +323,8 @@ def test_system_info_does_not_log_in_with_refused_credentials(comexio_api: Comex
 
     reading = asyncio.run(comexio_api.get_system_info())
 
-    assert reading.info_error == reading.uptime_error == "re-login failed (rejected)"
+    assert reading.info_error == "re-login failed (rejected)"
+    assert reading.uptime_error == "re-login failed (rejected)"
     client.login.assert_not_awaited()
 
 
@@ -1594,7 +1595,8 @@ def test_system_info_failed_relogin_is_the_cause(comexio_api: ComexioAPI, client
     reading = asyncio.run(comexio_api.get_system_info())
 
     assert (reading.info, reading.uptime) == (None, None)
-    assert reading.info_error == reading.uptime_error == "re-login failed (connection)"
+    assert reading.info_error == "re-login failed (connection)"
+    assert reading.uptime_error == "re-login failed (connection)"
     # Without a session the retry would only see the login form again.
     assert client.get_system_info.await_count == 1
     # Review (Sourcery, #204): one re-login per poll — the uptime fetch does not try again.

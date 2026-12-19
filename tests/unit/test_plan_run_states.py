@@ -15,6 +15,7 @@ from aiocomexio import (
     ComexioConnectionError,
     ComexioError,
     ComexioResponseError,
+    OsUpdateStatus,
 )
 from aiocomexio.function_plan import plan_hash
 from homeassistant.exceptions import HomeAssistantError
@@ -200,6 +201,7 @@ class _FakeCoordinator(SimpleNamespace):
     _count_missed_plan_run_states = ComexioCoordinator._count_missed_plan_run_states
     _track_plan_list_read = ComexioCoordinator._track_plan_list_read
     _plan_run_state_poll_blocked = ComexioCoordinator._plan_run_state_poll_blocked
+    _poll_or_write_running = ComexioCoordinator._poll_or_write_running
     _async_refresh_plan_run_states = ComexioCoordinator._async_refresh_plan_run_states
     _apply_fetched_run_states = ComexioCoordinator._apply_fetched_run_states
     _async_refresh_run_states_in_preview = ComexioCoordinator._async_refresh_run_states_in_preview
@@ -244,6 +246,7 @@ class _FakeCoordinator(SimpleNamespace):
     _async_refresh_onewire_status = AsyncMock()
     _async_refresh_doorstations = AsyncMock()
     _update_doorstation_function_plan_hint = MagicMock()
+    os_update_hint = MagicMock(installing=False)
     _merge_onewire_values = ComexioCoordinator._merge_onewire_values
     update_onewire = ComexioCoordinator.update_onewire
     _pending_onewire_values = ComexioCoordinator._pending_onewire_values
@@ -301,6 +304,7 @@ class _FakeCoordinator(SimpleNamespace):
     _async_report_vanished_restored = ComexioCoordinator._async_report_vanished_restored
     comexio_unreachable = ComexioCoordinator.comexio_unreachable
     _async_bus_load_emergency_reboot = ComexioCoordinator._async_bus_load_emergency_reboot
+    _async_os_update_runs = ComexioCoordinator._async_os_update_runs
     _report_certificate_changed = ComexioCoordinator._report_certificate_changed
     known_firmware = ComexioCoordinator.known_firmware
     _fail_poll_on_certificate_mismatch = ComexioCoordinator._fail_poll_on_certificate_mismatch
@@ -310,6 +314,8 @@ class _FakeCoordinator(SimpleNamespace):
     _keep_data_through_certificate_change = ComexioCoordinator._keep_data_through_certificate_change
     _async_run_update = ComexioCoordinator._async_run_update  # _async_update_data hands its body to it
     _polls_open = 0  # and counts itself in it
+    _async_wait_for_values_refresh = ComexioCoordinator._async_wait_for_values_refresh  # the poll waits for a read
+    _values_refresh_lock = asyncio.Lock()
     _async_save_config = ComexioCoordinator._async_save_config
     _async_save_config_or_keep_onewire_status = ComexioCoordinator._async_save_config_or_keep_onewire_status
     _async_settle_legacy_webhook_id = ComexioCoordinator._async_settle_legacy_webhook_id
@@ -320,6 +326,9 @@ class _FakeCoordinator(SimpleNamespace):
     _own_web_device_count = None
     onewire_status = None
     async_start_from_saved_config = ComexioCoordinator.async_start_from_saved_config
+    _async_load_saved_data = ComexioCoordinator._async_load_saved_data
+    _publish_saved_data = ComexioCoordinator._publish_saved_data
+    awaiting_poll = ComexioCoordinator.awaiting_poll
     async_seed_saved_onewire_sensors = ComexioCoordinator.async_seed_saved_onewire_sensors
     _index_ios = ComexioCoordinator._index_ios
     _track_offline_extensions = ComexioCoordinator._track_offline_extensions
@@ -392,6 +401,7 @@ def _coordinator(api: ComexioAPI, **overrides) -> _FakeCoordinator:
         _saved_firmware=None,
         _saved_config_store=SimpleNamespace(async_load=AsyncMock(return_value=None), async_save=AsyncMock()),
         started_from_saved_config=False,
+        first_poll_pending=False,
         _full_setup_due=False,
         offline_extensions=None,
         config_entry=SimpleNamespace(options={}, data={}, entry_id="entry1"),
@@ -1572,6 +1582,29 @@ def test_an_outage_during_an_auto_start_defers_the_queued_ones(
     assert sent == [19]
 
 
+@pytest.mark.parametrize(
+    ("status", "reboots"),
+    [
+        pytest.param(AsyncMock(return_value=OsUpdateStatus(running=True, info="")), False, id="installing"),
+        pytest.param(AsyncMock(side_effect=ComexioConnectionError("down")), True, id="state unreadable"),
+    ],
+)
+def test_the_emergency_reboot_asks_comexio_about_an_update_nobody_here_follows(
+    api: ComexioAPI, status: AsyncMock, reboots: bool
+) -> None:
+    coordinator = _coordinator(
+        api,
+        _notify_watchdog=MagicMock(),
+        _async_persist_watchdog_event=AsyncMock(),
+        _watchdog_cooldown_until=None,
+    )
+    api.os_update_status = status
+    api.system_emergency_reboot = AsyncMock(return_value=True)
+    asyncio.run(coordinator._async_bus_load_emergency_reboot())
+    assert api.system_emergency_reboot.await_count == int(reboots)
+    assert coordinator._watchdog_cooldown_until is not None  # no new attempt at the next bus-load reading
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 def test_an_accepted_emergency_reboot_counts_as_an_outage(api: ComexioAPI, accepted: bool) -> None:
     coordinator = _coordinator(
@@ -1581,8 +1614,16 @@ def test_an_accepted_emergency_reboot_counts_as_an_outage(api: ComexioAPI, accep
         _watchdog_cooldown_until=None,
     )
     api.system_emergency_reboot = AsyncMock(return_value=accepted)
+    api.os_update_status = AsyncMock(return_value=OsUpdateStatus(running=False, info=""))
     asyncio.run(coordinator._async_bus_load_emergency_reboot())
     assert coordinator.comexio_unreachable is accepted
+
+
+def test_no_emergency_reboot_while_an_os_update_is_installed(api: ComexioAPI) -> None:
+    coordinator = _coordinator(api, os_update_hint=MagicMock(installing=True))
+    api.system_emergency_reboot = AsyncMock()
+    asyncio.run(coordinator._async_bus_load_emergency_reboot())
+    api.system_emergency_reboot.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -4702,7 +4743,7 @@ def test_a_read_only_entry_is_not_reloaded_by_a_poll_that_scraped_nothing(
 @pytest.mark.parametrize(("read_only", "expected"), [(True, None), (False, 2)], ids=["read-only start", "full setup"])
 def test_the_plan_count_is_unknown_while_no_plan_list_was_read(read_only: bool, expected: int | None) -> None:
     # A setup from the saved config reads no plan list: its empty fub_data does not mean 0 plans.
-    coordinator = SimpleNamespace(started_from_saved_config=read_only, api=SimpleNamespace(fub_data={1: {}, 2: {}}))
+    coordinator = SimpleNamespace(awaiting_poll=read_only, api=SimpleNamespace(fub_data={1: {}, 2: {}}))
 
     assert sensor_module.ComexioFunctionPlanCountSensor.native_value.fget(SimpleNamespace(coordinator=coordinator)) == (
         expected
@@ -4712,7 +4753,7 @@ def test_the_plan_count_is_unknown_while_no_plan_list_was_read(read_only: bool, 
 @pytest.mark.parametrize(("read_only", "expected"), [(True, None), (False, 1)], ids=["read-only start", "full setup"])
 def test_the_changed_plans_are_unknown_while_no_backup_was_checked(read_only: bool, expected: int | None) -> None:
     # A setup from the saved config runs no backup cycle: its empty change list does not mean no plan changed.
-    coordinator = SimpleNamespace(started_from_saved_config=read_only, last_changed_plans=[{"fub_id": 1}])
+    coordinator = SimpleNamespace(awaiting_poll=read_only, last_changed_plans=[{"fub_id": 1}])
 
     assert sensor_module.ComexioPlanChangedSensor.native_value.fget(SimpleNamespace(coordinator=coordinator)) == (
         expected

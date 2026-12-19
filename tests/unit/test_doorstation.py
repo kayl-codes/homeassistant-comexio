@@ -157,7 +157,8 @@ def _camera(
 def test_the_camera_id_is_the_extension_id_only() -> None:
     camera, _ = _camera()
 
-    assert camera.unique_id == doorstation_camera_unique_id(SERVER, 14) == "comexio_iosrv1_doorstation14_camera"
+    assert camera.unique_id == "comexio_iosrv1_doorstation14_camera"
+    assert doorstation_camera_unique_id(SERVER, 14) == "comexio_iosrv1_doorstation14_camera"
 
 
 def test_the_camera_joins_the_device_of_its_extension() -> None:

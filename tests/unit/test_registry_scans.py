@@ -40,7 +40,7 @@ ORPHANED_STATISTICS = "ComexioCoordinator.async_detect_orphaned_statistics"
 
 # (file relative to the integration, Class.method, mapping or helper) -> (uses counted there, why that scan is safe).
 ALLOWED = {
-    ("__init__.py", "async_setup_entry", DELETED_ENTITIES): (
+    ("__init__.py", "_offline_statistic_ids", DELETED_ENTITIES): (
         1,
         "only reads: deleted entries of this platform and this server's offline IOs, their statistics stay protected",
     ),
