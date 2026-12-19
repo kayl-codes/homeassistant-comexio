@@ -155,8 +155,9 @@ class ComexioOsUpdate(ComexioStableEntityIdMixin, UpdateEntity):
     coordinator.async_start_os_update_check), never from a poll; until the first check has run, the latest version
     is unknown. Installing starts only from the user's install of this entity (os_update_install.py) and shows the
     progress: 25 % once Comexio took the job, 50 % while it restarts. It is done when Comexio answers with the new
-    version. No backup option: Comexio's own configuration download is not wired up yet, so the summary says
-    to save it first. The extension modules have their own firmware entities and are not updated with it.
+    version. The "back up" checkbox of the install dialog saves Comexio's configuration to the backup directory
+    first (config_backup.py); when that fails nothing is started. The extension modules have their own firmware
+    entities and are not updated with it.
     """
 
     _attr_has_entity_name = True
@@ -164,13 +165,16 @@ class ComexioOsUpdate(ComexioStableEntityIdMixin, UpdateEntity):
     _attr_device_class = UpdateDeviceClass.FIRMWARE
     _attr_name = "Comexio OS"
     _attr_supported_features = (
-        UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS | UpdateEntityFeature.RELEASE_NOTES
+        UpdateEntityFeature.INSTALL
+        | UpdateEntityFeature.PROGRESS
+        | UpdateEntityFeature.RELEASE_NOTES
+        | UpdateEntityFeature.BACKUP
     )
     _attr_release_url = OS_UPDATE_RELEASE_URL
     # Under 255 characters, the limit of the summary.
     _attr_release_summary = (
         "Comexio restarts at the end and does not answer meanwhile. The extension modules are not updated with it. "
-        "Save the configuration in the Comexio web interface first."
+        'Tick "Backup" to save the configuration first.'
     )
 
     def __init__(self, coordinator: ComexioCoordinator, server_id: str) -> None:
@@ -212,9 +216,9 @@ class ComexioOsUpdate(ComexioStableEntityIdMixin, UpdateEntity):
         return self.coordinator.os_update_hint.release_notes
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
-        """Start the installation of the offered release and follow it in the background."""
+        """Start the installation of the offered release (after a backup, if asked for) and follow it."""
         shown = version or self.coordinator.os_update_hint.offered
-        reason = await async_start_os_update(self.hass, self.coordinator, shown)
+        reason = await async_start_os_update(self.hass, self.coordinator, shown, backup=backup)
         if (message := START_FAILURES.get(reason)) is not None:
             raise HomeAssistantError(message)
 

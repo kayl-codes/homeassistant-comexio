@@ -137,6 +137,15 @@
         "12": "12 meses"
       }
     },
+    "config_backup_max_count": {
+      "options": {
+        "1": "1 copia",
+        "2": "2 copias",
+        "3": "3 copias",
+        "5": "5 copias",
+        "10": "10 copias"
+      }
+    },
     "orphaned_backups_action": {
       "options": {
         "preview": "🔍 Cargar en la vista previa del plan",
@@ -199,6 +208,8 @@
           "ignored_knx": "IDs de objetos KNX a excluir de la conexión de function plans",
           "cover_keywords": "Palabras clave para detectar persianas",
           "function_plan_backup_retention_months": "Retención de backups huérfanos",
+          "config_backup_directory": "Directorio de las copias de la configuración",
+          "config_backup_max_count": "Copias de la configuración que se conservan",
           "bus_watchdog_enabled": "Activar el Bus-Load Watchdog",
           "bus_watchdog_auto_reboot": "Permitir el reinicio automático de Comexio ante una carga de bus de emergencia",
           "function_plan_watchdog_notify": "Watchdog de function plans: push a",
@@ -218,6 +229,8 @@
           "ignored_knx": "IDs de objetos KNX y rangos separados por comas, punto y coma, espacios o puntos, con o sin prefijo 'K' (p. ej. '123, 456; 789' o 'K123, K456' o '8-12'). Solo se pueden excluir objetos KNX con descripción. Un ID suelto que ya no existe se elimina automáticamente; un rango se mantiene tal cual y abarca también los IDs creados más tarde.",
           "cover_keywords": "Lista separada por comas (ej: persiana, toldo, cortina)",
           "function_plan_backup_retention_months": "Cuando la copia más reciente de un plan eliminado directamente en Comexio supera este plazo, una reparación pregunta si eliminar o conservar sus copias — no se elimina nada sin tu confirmación. Las copias de un plan que sigue existiendo nunca se ven afectadas. La acción 'Function Plan Purge Orphaned Backups' elimina de una vez todas las vencidas.",
+          "config_backup_directory": "Dónde guarda la opción «Copia» de la actualización de Comexio OS la configuración de Comexio, en el servidor de Home Assistant. El directorio debe estar permitido en Home Assistant (allowlist_external_dirs; el directorio de configuración siempre lo está; nunca su carpeta www, que es pública). Los archivos permiten restaurar la instalación, contraseñas incluidas: solo el propietario tiene acceso. Déjelo vacío para el valor por defecto (comexio_backups en el directorio de configuración).",
+          "config_backup_max_count": "Cuántas copias de la configuración de este Comexio se conservan en el directorio. Al escribir una nueva se borra la más antigua que exceda este número. Solo se tocan los archivos que esta integración nombró para este Comexio.",
           "bus_watchdog_enabled": "Ante una subida sostenida de la carga del bus, reinicia automáticamente los function plans de clúster gestionados por HA (de atrás hacia adelante) para intentar aliviarla. No es destructivo para el propio sistema Comexio.",
           "bus_watchdog_auto_reboot": "Si la carga del bus promedia más del 90 % durante 5 minutos, se dispara un reinicio COMPLETO e INMEDIATO de Comexio, sin confirmación. Desactivado por defecto — actívelo solo cuando confíe en el mecanismo.",
           "function_plan_watchdog_notify": "Servicios de notificación (p. ej. notify.mobile_app_tu_telefono) que reciben un push cuando se detiene un function plan vigilado (gestionado por HA, o un plan de usuario elegido abajo). El push tiene un botón «Iniciar plan» y desaparece en cuanto el plan vuelve a ejecutarse. Un plan de usuario vigilado eliminado en Comexio también recibe un push, con los botones «Restaurar» (su copia de seguridad más reciente, como plan nuevo) y «Dejar de vigilar»; si su ID lo tiene ahora otro plan (renombrado, o ID reasignado), solo «Dejar de vigilar» — restáuralo o adopta el cambio de nombre en su reparación. También reciben un push urgente cuando Comexio presenta otro certificado TLS distinto del fijado. Déjalo vacío para no enviar push; la reparación se crea en cualquier caso.",
@@ -238,6 +251,9 @@
     },
     "error": {
       "invalid_number": "Introduzca un número entero válido.",
+      "backup_directory_not_absolute": "El directorio de copias debe ser una ruta absoluta.",
+      "backup_directory_not_allowed": "Home Assistant no permite este directorio. Añádalo a allowlist_external_dirs en la configuración o elija un directorio dentro del directorio de configuración.",
+      "backup_directory_public": "Home Assistant sirve este directorio sin inicio de sesión (www). Elija otro directorio; la copia contiene las contraseñas de la instalación.",
       "invalid_schema": "Esquema de nombres no válido. Use solo los nombres de variables indicados entre llaves y cierre cada llave.",
       "invalid_url": "Introduce una URL http:// o https:// con host, sin ruta, consulta ni credenciales.",
       "loopback_url": "Una dirección de loopback (localhost, 127.x, 0.0.0.0) no es accesible desde Comexio.",
@@ -343,6 +359,9 @@
       },
       "api_write_errors": {
         "name": "Errores de escritura API"
+      },
+      "config_backup": {
+        "name": "Última copia de la configuración"
       },
       "connection": {
         "name": "Conexión",

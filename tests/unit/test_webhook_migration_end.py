@@ -389,7 +389,7 @@ def test_removing_the_entry_takes_both_repairs_and_the_restart_notification_away
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_legacy_plan_preview", MagicMock(side_effect=_none_coroutine))
-    for store in ("saved_config_store", "webhook_security_store", "plan_preview_store"):
+    for store in ("saved_config_store", "webhook_security_store", "config_backup_store", "plan_preview_store"):
         monkeypatch.setattr(comexio_init, store, lambda *_: MagicMock(async_remove=_none_coroutine))
     entry = MagicMock(entry_id=_ENTRY_ID, data={CONF_SERVER_ID: SERVER})
 
@@ -417,14 +417,14 @@ def test_a_failing_cleanup_does_not_keep_the_stores_of_the_removed_entry(monkeyp
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_legacy_plan_preview", failing_preview_cleanup)
-    for name in ("saved_config_store", "webhook_security_store", "plan_preview_store"):
+    for name in ("saved_config_store", "webhook_security_store", "config_backup_store", "plan_preview_store"):
         monkeypatch.setattr(comexio_init, name, lambda *_, name=name: store(name))
     removal = comexio_init.async_remove_entry(MagicMock(), MagicMock(entry_id=_ENTRY_ID, data={CONF_SERVER_ID: SERVER}))
 
     with pytest.raises(OSError, match="preview"):
         _run(removal)
 
-    assert removed == ["saved_config_store", "webhook_security_store", "plan_preview_store"]
+    assert removed == ["saved_config_store", "webhook_security_store", "config_backup_store", "plan_preview_store"]
 
 
 def test_a_failing_certificate_push_cleanup_still_drops_the_repairs_and_the_notification(
@@ -441,7 +441,7 @@ def test_a_failing_certificate_push_cleanup_still_drops_the_repairs_and_the_noti
     monkeypatch.setattr(comexio_init, "persistent_notification", shown)
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", failing_push_cleanup)
-    for name in ("saved_config_store", "webhook_security_store", "plan_preview_store"):
+    for name in ("saved_config_store", "webhook_security_store", "config_backup_store", "plan_preview_store"):
         monkeypatch.setattr(comexio_init, name, lambda *_: MagicMock(async_remove=_none_coroutine))
     removal = comexio_init.async_remove_entry(MagicMock(), MagicMock(entry_id=_ENTRY_ID, data={CONF_SERVER_ID: SERVER}))
 
@@ -1158,7 +1158,7 @@ def test_removing_the_entry_takes_the_doorstation_function_plan_repair_away(monk
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_legacy_plan_preview", MagicMock(side_effect=_none_coroutine))
-    for store in ("saved_config_store", "webhook_security_store", "plan_preview_store"):
+    for store in ("saved_config_store", "webhook_security_store", "config_backup_store", "plan_preview_store"):
         monkeypatch.setattr(comexio_init, store, lambda *_: MagicMock(async_remove=_none_coroutine))
     entry = MagicMock(entry_id=_ENTRY_ID, data={CONF_SERVER_ID: SERVER})
 

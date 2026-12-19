@@ -900,6 +900,7 @@ def test_removing_the_entry_drops_the_webhook_store_even_when_the_saved_config_s
 
     monkeypatch.setattr(comexio_init, "saved_config_store", lambda *_: store("saved", fails=True))
     monkeypatch.setattr(comexio_init, "webhook_security_store", lambda *_: store("security"))
+    monkeypatch.setattr(comexio_init, "config_backup_store", lambda *_: store("backup"))
     monkeypatch.setattr(comexio_init, "plan_preview_store", lambda *_: store("preview"))
     monkeypatch.setattr(comexio_init, "async_remove_auto_accept", lambda *_: None)
     monkeypatch.setattr(comexio_init, "async_remove_certificate_pushes", lambda *_: None)
@@ -908,7 +909,7 @@ def test_removing_the_entry_drops_the_webhook_store_even_when_the_saved_config_s
     with pytest.raises(OSError, match="saved"):
         _run(removal)
 
-    assert removed == ["saved", "security", "preview"]
+    assert removed == ["saved", "security", "backup", "preview"]
 
 
 def test_a_refused_webhook_id_is_warned_once_and_never_shown(

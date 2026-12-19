@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Coroutine
+from dataclasses import dataclass
 import functools
 import logging
 import re
@@ -32,7 +33,9 @@ from aiocomexio import (
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
 
+from .config_backup import configured_directory, configured_max_count
 from .const import (
+    CONFIG_BACKUP_WRITE_TIMEOUT_SEC,
     LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_REJECTED,
     OS_UPDATE_FOLLOW_INTERVAL_SEC,
@@ -59,6 +62,7 @@ START_REFUSED = "os_update_refused"
 START_BUSY = "sync_running"
 START_CHANGED = "os_update_changed"  # another version than the one the dialog showed
 START_CANCELLED = "os_update_cancelled"  # the entry unloaded before the start ran
+START_BACKUP_FAILED = "os_update_backup_failed"  # the backup the user asked for failed: nothing was started
 _FOLLOWED = frozenset({START_SENT, START_UNCONFIRMED, START_ALREADY_RUNNING})
 # What the install of the entity answers when the start did not go (the others are followed).
 START_FAILURES = {
@@ -68,6 +72,7 @@ START_FAILURES = {
     START_BUSY: "The OS update was not started: a sync, restore or other job of the integration is running.",
     START_CHANGED: "The OS update was not started: Comexio offers another version than the one chosen.",
     START_CANCELLED: "The OS update was not started: the integration was unloading.",
+    START_BACKUP_FAILED: "The OS update was not started: the configuration backup failed, see the Home Assistant log.",
 }
 
 # How following it ended.
@@ -96,15 +101,20 @@ _LOGIN_ENDS = {LOGIN_ERROR_CERTIFICATE: END_CERTIFICATE, LOGIN_ERROR_REJECTED: E
 _VERSION_RE = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){1,3}(?!\.?\d)")
 
 
-async def async_start_os_update(hass: HomeAssistant, coordinator: ComexioCoordinator, shown: str | None) -> str:
-    """Start the installation of the release the user chose and follow it; returns how the start went."""
+async def async_start_os_update(
+    hass: HomeAssistant, coordinator: ComexioCoordinator, shown: str | None, *, backup: bool = False
+) -> str:
+    """Start the installation of the release the user chose and follow it; returns how the start went.
+
+    backup: save Comexio's configuration first (config_backup.py); when that fails nothing is started.
+    """
     if (reason := _start_blocker(coordinator, shown)) is not None:
         return reason
     started: asyncio.Future[str] = asyncio.get_running_loop().create_future()
     if not await _async_claim(coordinator):
         return START_BUSY
     # A task of its own: a cancelled request never cancels the start or the following.
-    task = _run_in_background(hass, coordinator, _async_install(hass, coordinator, shown, started))
+    task = _run_in_background(hass, coordinator, _async_install(hass, coordinator, shown, started, backup))
     task.add_done_callback(functools.partial(_release_unstarted, coordinator, started))
     return await started
 
@@ -203,19 +213,30 @@ def _start_blocker(coordinator: ComexioCoordinator, shown: str | None) -> str | 
 
 
 async def _async_install(
-    hass: HomeAssistant, coordinator: ComexioCoordinator, target: str, started: asyncio.Future[str]
+    hass: HomeAssistant,
+    coordinator: ComexioCoordinator,
+    target: str,
+    started: asyncio.Future[str],
+    backup: bool,
 ) -> None:
     """Send the start, report how that went to the caller, then follow the installation."""
     outcome = START_UNCONFIRMED  # of a task cancelled during the send: Comexio may have taken the job
     followed = False
+    attempt = _Attempt()
     try:
-        outcome = await _async_send(coordinator)
+        outcome = await _async_send(coordinator, backup, attempt)
         followed = outcome in _FOLLOWED
     except asyncio.CancelledError:
-        _LOGGER.warning(
-            "[%s] The Comexio OS update start was cut off; it may have been sent and is not followed",
-            coordinator.server_id,
-        )
+        if attempt.sent:
+            _LOGGER.warning(
+                "[%s] The Comexio OS update start was cut off; it may have been sent and is not followed",
+                coordinator.server_id,
+            )
+        else:
+            outcome = START_NOT_SENT  # cut off before the start (login, state read or backup): nothing was sent
+            _LOGGER.warning(
+                "[%s] The Comexio OS update was cut off before its start; nothing was sent", coordinator.server_id
+            )
         raise
     finally:
         # The lock and the answer first: neither may depend on the state being shown.
@@ -229,8 +250,17 @@ async def _async_install(
         await _async_follow(hass, coordinator, target)
 
 
-async def _async_send(coordinator: ComexioCoordinator) -> str:
+@dataclass
+class _Attempt:
+    """Whether the start request is on its way: a cancellation before that sent nothing."""
+
+    sent: bool = False
+
+
+async def _async_send(coordinator: ComexioCoordinator, backup: bool, attempt: _Attempt) -> str:
     """Send the start once, unless Comexio installs already; never a second time.
+
+    With `backup` the configuration is saved first; a failed backup ends here, before anything is sent.
 
     Never raises (a cancellation excepted): once the start is on its way it has to be followed.
     """
@@ -251,7 +281,10 @@ async def _async_send(coordinator: ComexioCoordinator) -> str:
     except Exception:
         _LOGGER.exception("[%s] OS update not started", coordinator.server_id)
         return START_NOT_SENT
+    if backup and not await _async_back_up(coordinator):
+        return START_BACKUP_FAILED
     _LOGGER.info("[%s] Starting the Comexio OS update, chosen on the update entity", coordinator.server_id)
+    attempt.sent = True
     try:
         await api.start_os_update()
     except ComexioRequestRejectedError as err:
@@ -275,6 +308,42 @@ async def _async_send(coordinator: ComexioCoordinator) -> str:
         )
         return START_UNCONFIRMED
     return START_SENT
+
+
+async def _async_back_up(coordinator: ComexioCoordinator) -> bool:
+    """Save Comexio's configuration to the backup directory; False when that failed (the log says why).
+
+    The file holds the installation's passwords: only its size and name are ever logged, never its content.
+    """
+    hass = coordinator.hass
+    conf = {**coordinator.config_entry.data, **coordinator.config_entry.options}
+    try:
+        data = await coordinator.api.download_configuration()
+        async with asyncio.timeout(CONFIG_BACKUP_WRITE_TIMEOUT_SEC):  # a TimeoutError is an OSError: handled below
+            await coordinator.config_backup.async_take(
+                data,
+                directory=configured_directory(hass, conf),
+                max_count=configured_max_count(conf),
+                version=coordinator.os_update_hint.installed,
+            )
+    except OSError as err:
+        # The class and the system's reason only: an OSError's text names the file, i.e. the backup path.
+        _LOGGER.warning(
+            "[%s] Configuration backup failed, the OS update is not started (%s: %s)%s",
+            coordinator.server_id,
+            type(err).__name__,
+            one_line(err.strerror or "no reason given"),
+            "; the file may still be written" if isinstance(err, TimeoutError) else "",
+        )
+        return False
+    except Exception as err:  # the text may hold a path or a part of the answer: the class only, never a traceback
+        _LOGGER.warning(
+            "[%s] Configuration backup failed, the OS update is not started (%s)",
+            coordinator.server_id,
+            type(err).__name__,
+        )
+        return False
+    return True
 
 
 async def _async_follow(hass: HomeAssistant, coordinator: ComexioCoordinator, target: str) -> None:

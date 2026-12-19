@@ -971,10 +971,30 @@ OS_UPDATE_PROGRESS_STARTED = 25
 OS_UPDATE_PROGRESS_RESTARTING = 50
 OS_UPDATE_RELEASE_URL = "https://www.comexio.com/firmware-download/"
 
+# The configuration backup that the update entity's "Backup" choice takes before the OS update starts
+# (config_backup.py): it lands on the Home Assistant host, in this directory under the config directory unless the
+# option names another one, and the oldest files of this Comexio go once there are more than the option allows.
+CONF_CONFIG_BACKUP_DIRECTORY = "config_backup_directory"
+CONF_CONFIG_BACKUP_MAX_COUNT = "config_backup_max_count"
+CONFIG_BACKUP_DEFAULT_SUBDIRECTORY = "comexio_backups"
+CONFIG_BACKUP_MAX_COUNT_DEFAULT = 3
+CONFIG_BACKUP_MAX_COUNT_CHOICES = (1, 2, 3, 5, 10)
+# Owner only: the file holds the passwords of the installation.
+CONFIG_BACKUP_FILE_MODE = 0o600
+CONFIG_BACKUP_DIRECTORY_MODE = 0o700
+CONFIG_BACKUP_FILE_SUFFIX = ".cfg"
+# The write of a backup (a hanging target such as a network share) must not hold the sync lock for ever.
+CONFIG_BACKUP_WRITE_TIMEOUT_SEC = 60
+
 
 def os_update_signal(server_id: str) -> str:
     """Dispatcher signal fired when the offered OS release, the installed one or the progress changed."""
     return f"{DOMAIN}_{server_id}_os_update"
+
+
+def config_backup_signal(server_id: str) -> str:
+    """Dispatcher signal fired when a configuration backup was taken (the last-backup sensor follows it)."""
+    return f"{DOMAIN}_{server_id}_config_backup"
 
 
 # Nightly migration of the Web-IO commands to webhook ids of their own (dg): a command takes ~35 s to rewrite, so a

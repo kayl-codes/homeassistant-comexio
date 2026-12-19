@@ -32,6 +32,7 @@ from .certificate import (
     async_replaced_fingerprint,
 )
 from .certificate_auto_accept import async_certificate_changed, async_remove_auto_accept
+from .config_backup import config_backup_store
 from .const import (
     CERTIFICATE_EXPIRY_UNIQUE_ID_SUFFIX,
     CONF_CERTIFICATE_FINGERPRINT,
@@ -129,6 +130,7 @@ SERVER_LEVEL_UNIQUE_ID_SUFFIXES = (
     "webio_sync_cancel_btn",
     "refresh_values_btn",
     "os_update",
+    "config_backup",
     "webio_sync_status_sensor",
     "entity_id_fix_btn",
     "fw_check_btn",
@@ -1387,9 +1389,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     finally:
         try:
             try:
-                await saved_config_store(hass, entry.entry_id).async_remove()
+                try:
+                    await saved_config_store(hass, entry.entry_id).async_remove()
+                finally:
+                    await webhook_security_store(hass, entry.entry_id).async_remove()
             finally:
-                await webhook_security_store(hass, entry.entry_id).async_remove()
+                await config_backup_store(hass, entry.entry_id).async_remove()
         finally:
             await plan_preview_store(hass, entry.entry_id).async_remove()
 

@@ -137,6 +137,15 @@
         "12": "12 mois"
       }
     },
+    "config_backup_max_count": {
+      "options": {
+        "1": "1 sauvegarde",
+        "2": "2 sauvegardes",
+        "3": "3 sauvegardes",
+        "5": "5 sauvegardes",
+        "10": "10 sauvegardes"
+      }
+    },
     "orphaned_backups_action": {
       "options": {
         "preview": "🔍 Charger dans l'aperçu du plan",
@@ -199,6 +208,8 @@
           "ignored_knx": "IDs d'objets KNX à exclure de la connexion aux function plans",
           "cover_keywords": "Mots-clés pour la détection des volets",
           "function_plan_backup_retention_months": "Rétention des sauvegardes orphelines",
+          "config_backup_directory": "Répertoire des sauvegardes de configuration",
+          "config_backup_max_count": "Sauvegardes de configuration à conserver",
           "bus_watchdog_enabled": "Activer le Bus-Load Watchdog",
           "bus_watchdog_auto_reboot": "Autoriser le redémarrage automatique de Comexio en cas de charge de bus critique",
           "function_plan_watchdog_notify": "Watchdog des function plans : push vers",
@@ -218,6 +229,8 @@
           "ignored_knx": "IDs d'objets KNX et plages séparés par des virgules, points-virgules, espaces ou points, avec ou sans préfixe 'K' (ex. '123, 456; 789' ou 'K123, K456' ou '8-12'). Seuls les objets KNX avec description peuvent être exclus. Un ID isolé qui n'existe plus est retiré automatiquement ; une plage reste telle quelle et couvre aussi les IDs créés plus tard.",
           "cover_keywords": "Liste séparée par des virgules (ex: volet, store, rideau)",
           "function_plan_backup_retention_months": "Dès que la sauvegarde la plus récente d'un plan supprimé directement dans Comexio dépasse ce délai, une réparation demande s'il faut supprimer ou conserver ses sauvegardes — rien n'est supprimé sans votre confirmation. Les sauvegardes d'un plan existant ne sont jamais concernées. L'action 'Function Plan Purge Orphaned Backups' supprime d'un coup toutes celles qui ont expiré.",
+          "config_backup_directory": "Où l'option « Sauvegarde » de la mise à jour de Comexio OS enregistre la configuration de Comexio, sur le serveur Home Assistant. Le répertoire doit être autorisé dans Home Assistant (allowlist_external_dirs ; le répertoire de configuration l'est toujours ; jamais son dossier www, qui est public). Les fichiers permettent de restaurer l'installation, mots de passe compris : seul le propriétaire y a accès. Laisser vide pour la valeur par défaut (comexio_backups dans le répertoire de configuration).",
+          "config_backup_max_count": "Combien de sauvegardes de configuration de ce Comexio restent dans le répertoire. À l'écriture d'une nouvelle, la plus ancienne au-delà de ce nombre est supprimée. Seuls les fichiers nommés par cette intégration pour ce Comexio sont touchés.",
           "bus_watchdog_enabled": "En cas de hausse durable de la charge du bus, redémarre automatiquement les function plans de cluster gérés par HA (de l'arrière vers l'avant) pour tenter de la soulager. Non destructif pour le système Comexio lui-même.",
           "bus_watchdog_auto_reboot": "Si la charge du bus dépasse en moyenne 90 % pendant 5 minutes, déclenche un redémarrage COMPLET et IMMÉDIAT de Comexio, sans confirmation. Désactivé par défaut — à activer une fois que vous faites confiance au mécanisme.",
           "function_plan_watchdog_notify": "Services de notification (p. ex. notify.mobile_app_votre_telephone) qui reçoivent un push lorsqu'un function plan surveillé s'arrête (géré par HA, ou plan utilisateur choisi ci-dessous). Le push comporte un bouton « Démarrer le plan » et disparaît dès que le plan s'exécute de nouveau. Un plan utilisateur surveillé supprimé dans Comexio reçoit aussi un push, avec les boutons « Restaurer » (sa sauvegarde la plus récente, comme nouveau plan) et « Ne plus surveiller » ; si son ID porte maintenant un autre plan (renommé, ou ID réattribué), seulement « Ne plus surveiller » — restaurez-le ou reprenez le renommage dans sa réparation. Ils reçoivent aussi un push urgent lorsque Comexio présente un autre certificat TLS que celui épinglé. Laisser vide pour aucun push ; la réparation est créée dans tous les cas.",
@@ -238,6 +251,9 @@
     },
     "error": {
       "invalid_number": "Veuillez saisir un nombre entier valide.",
+      "backup_directory_not_absolute": "Le répertoire de sauvegarde doit être un chemin absolu.",
+      "backup_directory_not_allowed": "Home Assistant n'autorise pas ce répertoire. Ajoutez-le à allowlist_external_dirs dans la configuration ou choisissez un répertoire sous le répertoire de configuration.",
+      "backup_directory_public": "Ce répertoire est servi par Home Assistant sans connexion (www). Choisissez un autre répertoire ; la sauvegarde contient les mots de passe de l'installation.",
       "invalid_schema": "Schéma de nommage invalide. Utilisez uniquement les noms de variables indiqués entre accolades et fermez chaque accolade.",
       "invalid_url": "Saisissez une URL http:// ou https:// avec un hôte, sans chemin, requête ni identifiants.",
       "loopback_url": "Une adresse de bouclage (localhost, 127.x, 0.0.0.0) n'est pas joignable depuis Comexio.",
@@ -343,6 +359,9 @@
       },
       "api_write_errors": {
         "name": "Erreurs d'écriture API"
+      },
+      "config_backup": {
+        "name": "Dernière sauvegarde de configuration"
       },
       "connection": {
         "name": "Connexion",
