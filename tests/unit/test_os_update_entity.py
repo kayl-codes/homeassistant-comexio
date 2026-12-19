@@ -18,7 +18,7 @@ from custom_components.comexio import (
     os_update_install as install,
     update as update_module,
 )
-from custom_components.comexio.const import OS_UPDATE_PROGRESS_STARTED, os_update_signal
+from custom_components.comexio.const import OS_UPDATE_MESSAGE_ATTRIBUTE, OS_UPDATE_PROGRESS_STARTED, os_update_signal
 from custom_components.comexio.os_update_hint import OsUpdateHint
 from custom_components.comexio.os_update_install import (
     START_ALREADY_RUNNING,
@@ -244,3 +244,52 @@ async def test_the_versions_stay_while_installing_and_meet_when_done() -> None:
     hint.end_install(keep_offer=False, done=True)
 
     assert (entity.installed_version, entity.latest_version) == (NEW, NEW)
+
+
+@_sync
+async def test_comexios_progress_text_is_an_attribute_only_while_installing() -> None:
+    entity, hint = _entity()
+    await _check(hint, NEW)
+
+    assert entity.extra_state_attributes is None
+
+    hint.begin_install()
+
+    assert entity.extra_state_attributes is None  # nothing said yet
+
+    hint.show_message("Unpacking")
+
+    assert entity.extra_state_attributes == {OS_UPDATE_MESSAGE_ATTRIBUTE: "Unpacking"}
+
+    hint.end_install(keep_offer=True)
+
+    assert entity.extra_state_attributes is None
+    assert hint.message is None
+
+    hint.show_message("Late")  # the following may still report after the end
+
+    assert entity.extra_state_attributes is None
+
+
+@_sync
+async def test_a_new_installation_does_not_show_the_text_of_the_one_before() -> None:
+    _entity_, hint = _entity()
+    await _check(hint, NEW)
+    hint.begin_install()
+    hint.show_message("Unpacking")
+    hint.begin_install()
+
+    assert hint.message is None
+
+
+@_sync
+async def test_the_state_is_written_only_when_the_text_changes() -> None:
+    _entity_, hint = _entity()
+    await _check(hint, NEW)
+    hint.begin_install()
+    with patch.object(hint_module, "async_dispatcher_send") as send:
+        hint.show_message("Unpacking")
+        hint.show_message("Unpacking")
+        hint.show_message("Installing")
+
+    assert send.call_count == 2

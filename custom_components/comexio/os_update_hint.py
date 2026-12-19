@@ -54,6 +54,7 @@ class OsUpdateHint:
         self._checked = False  # a check has compared the offer with the installed version
         self._installing = False
         self._percentage: int | None = None
+        self._message: str | None = None
         # The unreadable installed version already warned about, boxed so that None (no version at all) counts too.
         self._warned_installed: tuple[str | None] | None = None
         self._logged_errors: set[str] = set()
@@ -87,6 +88,11 @@ class OsUpdateHint:
         return self._percentage
 
     @property
+    def message(self) -> str | None:
+        """Comexio's own progress text of the installation, None before it said anything."""
+        return self._message
+
+    @property
     def release_notes(self) -> str | None:
         """The Markdown release notes of the offered release, None without an offer."""
         if self._offered is None or self._notes is None or self._notes[0] != self._offered:
@@ -100,7 +106,14 @@ class OsUpdateHint:
     def begin_install(self) -> None:
         self._installing = True
         self._percentage = None
+        self._message = None
         self._changed()
+
+    def show_message(self, message: str) -> None:
+        """Show Comexio's progress text (on one line). Never raises, like show_progress."""
+        if message != self._message:
+            self._message = message
+            self._changed()
 
     def show_progress(self, percentage: int) -> None:
         """Show how far the installation is. Never raises: a state that cannot be shown must not end the following."""
@@ -111,6 +124,7 @@ class OsUpdateHint:
         """The installation is over: the offer stays (it failed), or goes (done, or the entry goes)."""
         self._installing = False
         self._percentage = None
+        self._message = None
         if done and self._offered is not None:
             # Comexio answered with the new version: shown at once, the next poll reads the real one.
             self._installed = self._offered
