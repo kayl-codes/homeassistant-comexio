@@ -290,6 +290,7 @@ def _coordinator(tracker: DoorstationTracker) -> SimpleNamespace:
         server_id=SERVER,
         doorstations=tracker,
         doorstation_function_plan_hint=MagicMock(),
+        os_update_hint=MagicMock(),
         config_entry=SimpleNamespace(data={}, options={}),
         offline_extensions=set(),
         _doorstation_function_plan_hint_poll_start=float("-inf"),
@@ -394,7 +395,9 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
     coordinator = SimpleNamespace(
         server_id=SERVER,
         config_entry=SimpleNamespace(data={}, options=original),
-        api=SimpleNamespace(certificate_mismatch_count=0, certificate_mismatch=None, session_is_gone=False),
+        api=SimpleNamespace(
+            certificate_mismatch_count=0, certificate_mismatch=None, session_is_gone=False, comexio_version="11.1.6"
+        ),
         onewire_status=None,
         in_sync=False,
         _full_poll_running=False,
@@ -406,6 +409,7 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
         _async_refresh_onewire_status=AsyncMock(),
         _async_refresh_doorstations=overlapping_poll_fetches,
         _update_doorstation_function_plan_hint=MagicMock(),
+        os_update_hint=MagicMock(),
         # The rest of a poll that reads the flag (as the overlapping poll left it) after the hint.
         _note_comexio_reachable=MagicMock(),
         _clear_certificate_changed=MagicMock(),
@@ -418,6 +422,7 @@ def test_a_poll_hands_the_hint_the_options_and_the_start_it_had_before_the_fetch
 
     asyncio.run(ComexioCoordinator._async_run_update(coordinator))
 
+    coordinator.os_update_hint.installed_version_changed.assert_called_once_with("11.1.6", scraped=scraped)
     hint_call = coordinator._update_doorstation_function_plan_hint.call_args
     assert hint_call.args[1] is original
     assert hint_call.args[2] == 100.0

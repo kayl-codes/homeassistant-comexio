@@ -244,6 +244,9 @@ async def _upload_class_under_sync_lock(coordinator: Any, class_name: str, webio
     entry that unloaded meanwhile has no session to upload through. A failing build or upload costs this line only,
     the others are still reported; a failure before the old class is touched (target, build) says that nothing changed.
     """
+    if coordinator.os_update_hint.installing:
+        # The install holds the sync lock for many minutes: say why instead of hanging on it.
+        return f"{class_name}: skipped — a Comexio OS update is being installed, try again after it"
     async with coordinator._sync_lock:
         if coordinator.first_poll_pending:
             return f"{class_name}: skipped — Comexio is still being read after the start, try again in a minute"

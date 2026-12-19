@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiocomexio import OsUpdateStatus
 import aiohttp
 import pytest
 
@@ -14,6 +15,10 @@ from custom_components.comexio.const import CONF_FUNCTION_PLAN_PLAN_MAP, DOMAIN
 from custom_components.comexio.coordinator import ComexioCoordinator
 from custom_components.comexio.repairs import ComexioRepairFlow
 from custom_components.comexio.services import _context, backup, connect, marker_actions, plan_actions
+
+
+def _no_os_update() -> AsyncMock:
+    return AsyncMock(return_value=OsUpdateStatus(running=False, info=""))
 
 
 def _coordinator() -> ComexioCoordinator:
@@ -32,6 +37,7 @@ def _coordinator() -> ComexioCoordinator:
     coordinator._plan_edits_done = asyncio.Event()
     coordinator._plan_edits_done.set()
     coordinator.unloading = False
+    coordinator.os_update_hint = SimpleNamespace(installing=False)
     coordinator._restored_as_new = {}
     coordinator.config_entry = SimpleNamespace(entry_id="e1", options={"audit_ignored": True, "keep": 1})
     coordinator.request_options_update_without_reload = MagicMock()  # type: ignore[method-assign]
@@ -688,6 +694,35 @@ def test_a_connect_writes_as_a_marked_plan_edit() -> None:
     assert not coordinator.plan_edits_running
 
 
+def test_the_bus_load_cascade_leaves_the_plans_alone_while_comexio_installs_an_update() -> None:
+    coordinator = _coordinator()
+    coordinator.config_entry = SimpleNamespace(entry_id="e1", options={CONF_FUNCTION_PLAN_PLAN_MAP: {"A": 1}})
+    coordinator._watchdog_lock = asyncio.Lock()
+    coordinator.api = SimpleNamespace(
+        function_plan_stop_fup=AsyncMock(),
+        function_plan_run_fup=AsyncMock(),
+        os_update_status=AsyncMock(return_value=OsUpdateStatus(running=True, info="")),
+    )
+    asyncio.run(coordinator._async_bus_load_cascade_restart(50.0))
+    coordinator.api.function_plan_stop_fup.assert_not_awaited()
+
+
+def test_a_restore_that_starts_while_the_cascade_asks_comexio_is_not_overtaken() -> None:
+    coordinator = _coordinator()
+    coordinator.config_entry = SimpleNamespace(entry_id="e1", options={CONF_FUNCTION_PLAN_PLAN_MAP: {"A": 1}})
+    coordinator._watchdog_lock = asyncio.Lock()
+
+    async def status() -> OsUpdateStatus:
+        await coordinator._restore_lock.acquire()
+        return OsUpdateStatus(running=False, info="")
+
+    coordinator.api = SimpleNamespace(
+        function_plan_stop_fup=AsyncMock(), function_plan_run_fup=AsyncMock(), os_update_status=status
+    )
+    asyncio.run(coordinator._async_bus_load_cascade_restart(50.0))
+    coordinator.api.function_plan_stop_fup.assert_not_awaited()
+
+
 def test_the_bus_load_cascade_restarts_plans_as_a_marked_plan_edit() -> None:
     coordinator = _coordinator()
     coordinator.config_entry = SimpleNamespace(entry_id="e1", options={CONF_FUNCTION_PLAN_PLAN_MAP: {"A": 1}})
@@ -699,7 +734,9 @@ def test_the_bus_load_cascade_restarts_plans_as_a_marked_plan_edit() -> None:
         marked.append(coordinator.plan_edits_running)
         return True
 
-    coordinator.api = SimpleNamespace(function_plan_stop_fup=write, function_plan_run_fup=write)
+    coordinator.api = SimpleNamespace(
+        function_plan_stop_fup=write, function_plan_run_fup=write, os_update_status=_no_os_update()
+    )
     coordinator._async_finish_watchdog_cascade = AsyncMock()  # type: ignore[method-assign]
     with patch("custom_components.comexio.coordinator.asyncio.sleep", AsyncMock()):
         asyncio.run(coordinator._async_bus_load_cascade_restart(50.0))
@@ -742,7 +779,9 @@ def test_the_bus_load_cascade_stops_while_a_restore_runs() -> None:
     coordinator = _coordinator()
     coordinator.config_entry = SimpleNamespace(entry_id="e1", options={CONF_FUNCTION_PLAN_PLAN_MAP: {"A": 1, "B": 2}})
     coordinator._watchdog_lock = asyncio.Lock()
-    coordinator.api = SimpleNamespace(function_plan_stop_fup=AsyncMock(), function_plan_run_fup=AsyncMock())
+    coordinator.api = SimpleNamespace(
+        function_plan_stop_fup=AsyncMock(), function_plan_run_fup=AsyncMock(), os_update_status=_no_os_update()
+    )
     coordinator._async_finish_watchdog_cascade = AsyncMock()  # type: ignore[method-assign]
 
     async def run() -> None:
@@ -805,7 +844,9 @@ def test_the_bus_load_cascade_stops_while_a_sync_or_plan_edit_runs(busy: str) ->
     coordinator = _coordinator()
     coordinator.config_entry = SimpleNamespace(entry_id="e1", options={CONF_FUNCTION_PLAN_PLAN_MAP: {"A": 1}})
     coordinator._watchdog_lock = asyncio.Lock()
-    coordinator.api = SimpleNamespace(function_plan_stop_fup=AsyncMock(), function_plan_run_fup=AsyncMock())
+    coordinator.api = SimpleNamespace(
+        function_plan_stop_fup=AsyncMock(), function_plan_run_fup=AsyncMock(), os_update_status=_no_os_update()
+    )
     coordinator._async_finish_watchdog_cascade = AsyncMock()  # type: ignore[method-assign]
 
     async def run() -> None:

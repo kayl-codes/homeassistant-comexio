@@ -174,6 +174,9 @@ ISSUE_UNSUPPORTED_IO_TYPES = "unsupported_io_types"
 # A Doorstation whose extension is not selected for the IO function plan, so its bell never pushes
 # (doorstation_function_plan_hint.py); id "{key}_{server_id}".
 ISSUE_DOORSTATION_NOT_IN_FUNCTION_PLAN = "doorstation_not_in_function_plan"
+# The Repair of an earlier build for a newer Comexio OS release (id "{key}_{server_id}"): the update entity replaced it,
+# the id is only left to delete one still standing (os_update_hint.py).
+ISSUE_OS_UPDATE_AVAILABLE = "os_update_available"
 # Units of meter readings no output can be set to. Comexio's type table marks some of them as
 # outputs ($IOInputTypes input false: the Smart Meter's E1-E3 in Wh, S in VA, Q and DQ in var);
 # as a writable number such an IO would offer a set point, so it gets no entity (#196). Since
@@ -945,6 +948,33 @@ def fw_update_signal(server_id: str) -> str:
 # simultaneously.
 WEBIO_RANGE_CHECK_HOUR = 4
 WEBIO_RANGE_CHECK_MINUTE = 20
+
+# Comexio OS update check (update entity, os_update_hint.py): Comexio asks its update server for the offered version,
+# which takes ~8 s (and Comexio serialises requests), so it never runs on a poll — on Monday to Friday at these hours,
+# plus once shortly after the entry is set up (the offer is not persistent, so a restart would otherwise leave the
+# entity without one until the next window, over a weekend for two days).
+OS_UPDATE_CHECK_HOURS = (8, 12, 16, 20)
+OS_UPDATE_CHECK_LAST_WEEKDAY = 4  # datetime.weekday(): Monday 0 ... Friday 4
+OS_UPDATE_FIRST_CHECK_DELAY_SEC = 300
+# That first check is tried again while it cannot tell whether Comexio installs right now (an installation from before
+# the restart is adopted only by a check), for about ten minutes.
+OS_UPDATE_RETRY_DELAY_SEC = 120
+OS_UPDATE_RETRY_MAX = 5
+# Installing the offered release from the update entity (os_update_install.py): how often the progress is read, when an
+# installation that never shows the new version is given up, and how long Comexio may answer with the old version
+# without installing anything before that counts as failed.
+OS_UPDATE_FOLLOW_INTERVAL_SEC = 10
+OS_UPDATE_TIMEOUT_SEC = 1800
+OS_UPDATE_IDLE_GIVE_UP_SEC = 300
+# The progress the entity shows: Comexio took the job / Comexio does not answer (it restarts). 100 % is the end.
+OS_UPDATE_PROGRESS_STARTED = 25
+OS_UPDATE_PROGRESS_RESTARTING = 50
+OS_UPDATE_RELEASE_URL = "https://www.comexio.com/firmware-download/"
+
+
+def os_update_signal(server_id: str) -> str:
+    """Dispatcher signal fired when the offered OS release, the installed one or the progress changed."""
+    return f"{DOMAIN}_{server_id}_os_update"
 
 
 # Nightly migration of the Web-IO commands to webhook ids of their own (dg): a command takes ~35 s to rewrite, so a

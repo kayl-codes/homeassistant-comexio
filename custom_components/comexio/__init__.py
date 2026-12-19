@@ -128,6 +128,7 @@ SERVER_LEVEL_UNIQUE_ID_SUFFIXES = (
     "webio_sync_start_btn",
     "webio_sync_cancel_btn",
     "refresh_values_btn",
+    "os_update",
     "webio_sync_status_sensor",
     "entity_id_fix_btn",
     "fw_check_btn",
@@ -894,6 +895,10 @@ def _start_comexio_checks(hass: HomeAssistant, entry: ConfigEntry, coordinator: 
     # Extension firmware check: nightly window, version-gated (see
     # coordinator.async_start_firmware_update_check). Cancelled automatically on unload/reload.
     entry.async_on_unload(coordinator.async_start_firmware_update_check())
+
+    # Update entity for a newer Comexio OS release: Monday to Friday at OS_UPDATE_CHECK_HOURS and once shortly after the
+    # start (see coordinator.async_start_os_update_check). Cancelled automatically on unload/reload.
+    entry.async_on_unload(coordinator.async_start_os_update_check())
 
     # Web-IO analog Min/Max range check: nightly window (see
     # coordinator.async_start_webio_range_check). Cancelled automatically on unload/reload.

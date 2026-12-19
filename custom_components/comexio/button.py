@@ -3746,6 +3746,8 @@ class ComexioFirmwareCheckButton(CoordinatorEntity[ComexioCoordinator], ButtonEn
             if ran:
                 names = ", ".join(sorted(one_line(ext) for ext in self.coordinator.extension_firmware))
                 msg = f"{ICON_SUCCESS} Firmware check finished in {duration:.1f}s.\n\nChecked modules: {names}"
+            elif self.coordinator.os_update_hint.installing:
+                msg = f"{ICON_WARNING} Firmware check skipped: a Comexio OS update is being installed."
             else:
                 msg = f"{ICON_WARNING} Firmware check returned no data ({duration:.1f}s) — see log for details."
             persistent_notification.async_create(

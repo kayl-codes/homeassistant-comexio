@@ -393,6 +393,7 @@ def test_the_generate_web_io_service_resolves_the_webhook_target_before_it_build
         _restore_lock=asyncio.Lock(),
         unloading=False,
         first_poll_pending=False,
+        os_update_hint=SimpleNamespace(installing=False),
         webio_source_data=lambda: _PARSED,
         ignored_marker_ids=set(),
         ignored_knx_ids=set(),
