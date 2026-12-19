@@ -6783,6 +6783,14 @@ class ComexioAPI:
         """The version text Comexio reports for itself; raises ComexioError."""
         return await self._read_logged_in(ComexioClient.get_server_version)
 
+    async def download_configuration(self) -> bytes:
+        """The configuration file Comexio offers for download (config_backup.py); raises ComexioError.
+
+        One attempt (after a new login when the session lapsed), no repetition. The file holds the installation's
+        passwords: its content is never logged, never part of an error text.
+        """
+        return await self._read_logged_in(ComexioClient.download_configuration)
+
     async def _read_logged_in[T](self, read: Callable[[ComexioClient], Awaitable[T]]) -> T:
         """read(client), after one new login when the session lapsed (the restart of an OS update ends it)."""
         generation = self._login_generation

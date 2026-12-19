@@ -317,14 +317,17 @@ def _names_the_www_folder(source: str) -> bool:
 
 
 def test_only_the_legacy_cleanup_still_names_the_www_folder() -> None:
-    """Anything under config/www is served without authentication: no new code may write a preview there."""
-    users = [
+    """Anything under config/www is served without authentication: no new code may write a preview there.
+
+    ``config_backup.py`` names the folder only to refuse it as a backup directory (the file holds passwords).
+    """
+    users = sorted(  # rglob order depends on the file system
         path.relative_to(COMPONENT_DIR).as_posix()
         for path in COMPONENT_DIR.rglob("*.py")
         if _names_the_www_folder(path.read_text(encoding="utf-8"))
-    ]
+    )
 
-    assert users == ["coordinator.py"]
+    assert users == ["config_backup.py", "coordinator.py"]
 
 
 @pytest.mark.parametrize(

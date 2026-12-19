@@ -137,6 +137,15 @@
         "12": "12 months"
       }
     },
+    "config_backup_max_count": {
+      "options": {
+        "1": "1 backup",
+        "2": "2 backups",
+        "3": "3 backups",
+        "5": "5 backups",
+        "10": "10 backups"
+      }
+    },
     "orphaned_backups_action": {
       "options": {
         "preview": "🔍 Load into the plan preview",
@@ -199,6 +208,8 @@
           "ignored_knx": "KNX object IDs to exclude from function plan connection",
           "cover_keywords": "Keywords for cover detection",
           "function_plan_backup_retention_months": "Orphaned backup retention",
+          "config_backup_directory": "Configuration backup directory",
+          "config_backup_max_count": "Configuration backups to keep",
           "bus_watchdog_enabled": "Enable Bus-Load Watchdog",
           "bus_watchdog_auto_reboot": "Allow automatic Comexio reboot on emergency bus load",
           "function_plan_watchdog_notify": "Function plan watchdog: push to",
@@ -218,6 +229,8 @@
           "ignored_knx": "Comma-, semicolon-, space- or dot-separated KNX object IDs and ranges, with or without 'K' prefix (e.g. '123, 456; 789' or 'K123, K456' or '8-12'). Only KNX objects with a description can be ignored. A single ID that no longer exists is removed automatically; a range stays as written and also covers IDs created later.",
           "cover_keywords": "Comma-separated list (e.g. blind, shutter, roller)",
           "function_plan_backup_retention_months": "Once the newest backup of a plan that was deleted directly in Comexio is older than this, a repair asks whether to delete or keep that plan's backups — nothing is deleted without your confirmation. A live plan's backups are never affected. The 'Function Plan Purge Orphaned Backups' action deletes all expired ones at once.",
+          "config_backup_directory": "Where the \"Backup\" option of the Comexio OS update saves Comexio's configuration, on the Home Assistant server. The directory must be allowed in Home Assistant (allowlist_external_dirs; the config directory always is; never its www folder, which is public). The files can restore the installation, passwords included: only the owner gets access. Leave empty for the default (comexio_backups in the config directory).",
+          "config_backup_max_count": "How many configuration backups of this Comexio stay in the directory. When a new one is written, the oldest beyond this number is deleted. Only files this integration named for this Comexio are touched.",
           "bus_watchdog_enabled": "On a sustained bus-load rise, automatically restart the HA-managed cluster function plans (back to front) to try to relieve it. Non-destructive to the Comexio system itself.",
           "bus_watchdog_auto_reboot": "If the bus load averages above 90% for 5 minutes, trigger an IMMEDIATE, unconfirmed full Comexio system reboot. Off by default — enable only once you trust the watchdog.",
           "function_plan_watchdog_notify": "Notify services (e.g. notify.mobile_app_your_phone) that get a push when a watched function plan stops (HA-managed, or a user plan picked below). The push has a 'Start plan' button, and is removed again once the plan runs. A watched user plan deleted in Comexio gets a push too, with 'Restore' (its newest backup, as a new plan) and 'Stop watching' buttons; if its ID now holds another plan (renamed, or the ID reused), only 'Stop watching' — restore it or take the rename over in its repair. They also get an urgent push when Comexio presents another TLS certificate than the pinned one. Leave empty for no push; the repair is raised either way.",
@@ -238,6 +251,9 @@
     },
     "error": {
       "invalid_number": "Please enter a valid whole number.",
+      "backup_directory_not_absolute": "The backup directory must be an absolute path.",
+      "backup_directory_not_allowed": "Home Assistant does not allow this directory. Add it to allowlist_external_dirs in the configuration, or pick a directory below the config directory.",
+      "backup_directory_public": "This directory is served by Home Assistant without a login (www). Pick another directory; the backup holds the installation's passwords.",
       "invalid_schema": "Invalid naming schema. Only use the listed variable names inside curly braces, and close every brace.",
       "invalid_url": "Enter an http:// or https:// URL with a host and no path, query or credentials.",
       "loopback_url": "A loopback address (localhost, 127.x, 0.0.0.0) cannot be reached from Comexio.",
@@ -343,6 +359,9 @@
       },
       "api_write_errors": {
         "name": "API write errors"
+      },
+      "config_backup": {
+        "name": "Last configuration backup"
       },
       "connection": {
         "name": "Connection",

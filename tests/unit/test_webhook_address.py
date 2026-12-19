@@ -54,7 +54,14 @@ MARKER = WEBIO_CLASSES[0]
 
 def _hass(internal_url: str | None = None, external_url: str | None = None, use_ssl: bool | None = None) -> Any:
     api = None if use_ssl is None else SimpleNamespace(use_ssl=use_ssl, port=8123)
-    return SimpleNamespace(config=SimpleNamespace(internal_url=internal_url, external_url=external_url, api=api))
+    return SimpleNamespace(
+        config=SimpleNamespace(
+            internal_url=internal_url,
+            external_url=external_url,
+            api=api,
+            path=lambda *parts: "/config/" + "/".join(parts),
+        )
+    )
 
 
 # --- URL parsing ---

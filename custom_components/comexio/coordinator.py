@@ -76,6 +76,7 @@ from .cleanup_scope import (
     trigger_sources_by_category,
     webio_classes_in_scope,
 )
+from .config_backup import ConfigBackup
 from .const import (
     BUS_LOAD_FAIL_STREAK_THRESHOLD,
     BUS_LOAD_POLL_INTERVAL_SEC,
@@ -1372,6 +1373,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Start (monotonic) of the poll whose result the hint holds: an older poll that ends later must not undo it.
         self._doorstation_function_plan_hint_poll_start = float("-inf")
         self.os_update_hint = OsUpdateHint(hass, self.server_id)
+        self.config_backup = ConfigBackup(hass, entry.entry_id, self.server_id)
         self._os_update_check_running = False
         self._os_update_state_unknown = False  # the last check could not tell whether Comexio installs right now
         self._os_update_retries = 0

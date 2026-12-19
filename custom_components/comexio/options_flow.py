@@ -12,9 +12,12 @@ from homeassistant.helpers.selector import (
 )
 import voluptuous as vol
 
+from .config_backup import default_directory, directory_problem
 from .const import (
     CONF_BUS_WATCHDOG_AUTO_REBOOT,
     CONF_BUS_WATCHDOG_ENABLED,
+    CONF_CONFIG_BACKUP_DIRECTORY,
+    CONF_CONFIG_BACKUP_MAX_COUNT,
     CONF_COVER_KEYWORDS,
     CONF_ENABLE_NOTIFICATIONS,
     CONF_FUNCTION_PLAN_BACKUP_RETENTION_MONTHS,
@@ -29,6 +32,8 @@ from .const import (
     CONF_SCHEMA_IO,
     CONF_WEBHOOK_ADDRESS_MODE,
     CONF_WEBHOOK_URL,
+    CONFIG_BACKUP_MAX_COUNT_CHOICES,
+    CONFIG_BACKUP_MAX_COUNT_DEFAULT,
     DEFAULT_BUS_WATCHDOG_AUTO_REBOOT,
     DEFAULT_BUS_WATCHDOG_ENABLED,
     DEFAULT_COVER_KEYWORDS,
@@ -435,6 +440,24 @@ class ComexioOptionsFlow(config_entries.OptionsFlow):
         )
         schema_dict[
             vol.Optional(
+                CONF_CONFIG_BACKUP_DIRECTORY,
+                default=conf.get(CONF_CONFIG_BACKUP_DIRECTORY) or default_directory(self.hass),
+            )
+        ] = str
+        schema_dict[
+            vol.Required(
+                CONF_CONFIG_BACKUP_MAX_COUNT,
+                default=str(conf.get(CONF_CONFIG_BACKUP_MAX_COUNT, CONFIG_BACKUP_MAX_COUNT_DEFAULT)),
+            )
+        ] = SelectSelector(
+            SelectSelectorConfig(
+                options=[str(count) for count in CONFIG_BACKUP_MAX_COUNT_CHOICES],
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key="config_backup_max_count",
+            )
+        )
+        schema_dict[
+            vol.Optional(
                 CONF_FUNCTION_PLAN_WATCHDOG_NOTIFY,
                 default=list(conf.get(CONF_FUNCTION_PLAN_WATCHDOG_NOTIFY, [])),
             )
@@ -496,12 +519,25 @@ class ComexioOptionsFlow(config_entries.OptionsFlow):
         _drop_unchanged_quickbus_default(user_input, conf, self._quickbus_shown)
         self._normalize_user_input(user_input, errors, hidden_cats, hidden_ignore_lists)
         self._validate_webhook_address_mode(user_input, errors)
+        await self._async_validate_backup_directory(user_input, errors)
         if errors:
             return None
         if user_input.get(CONF_WEBHOOK_ADDRESS_MODE) == WEBHOOK_ADDRESS_CUSTOM:
             self._pending_input = user_input
             return await self.async_step_webhook_url()
         return self._create_options_entry(user_input)
+
+    async def _async_validate_backup_directory(self, user_input: dict, errors: dict) -> None:
+        """The backup directory must be absolute and one Home Assistant allows (allowlist_external_dirs).
+
+        A blank field stays blank: the default directory then applies. Resolves the path, so it runs in an executor.
+        """
+        if CONF_CONFIG_BACKUP_DIRECTORY not in user_input:
+            return
+        directory = str(user_input[CONF_CONFIG_BACKUP_DIRECTORY] or "").strip()
+        user_input[CONF_CONFIG_BACKUP_DIRECTORY] = directory
+        if directory and (problem := await self.hass.async_add_executor_job(directory_problem, self.hass, directory)):
+            errors[CONF_CONFIG_BACKUP_DIRECTORY] = problem
 
     def _validate_webhook_address_mode(self, user_input: dict, errors: dict) -> None:
         """The "external" mode needs a usable external URL in HA's network settings."""
@@ -546,6 +582,7 @@ class ComexioOptionsFlow(config_entries.OptionsFlow):
             "scan_interval",
             CONF_FUNCTION_PLAN_MAX_PAIRS_PER_PLAN,
             CONF_FUNCTION_PLAN_BACKUP_RETENTION_MONTHS,
+            CONF_CONFIG_BACKUP_MAX_COUNT,
         )
         for key in numeric_option_keys:
             if key not in user_input:

@@ -137,6 +137,15 @@
         "12": "12 Monate"
       }
     },
+    "config_backup_max_count": {
+      "options": {
+        "1": "1 Backup",
+        "2": "2 Backups",
+        "3": "3 Backups",
+        "5": "5 Backups",
+        "10": "10 Backups"
+      }
+    },
     "orphaned_backups_action": {
       "options": {
         "preview": "🔍 In Vorschau laden",
@@ -199,6 +208,8 @@
           "ignored_markers": "Merker-IDs von der Logikplan-Verbindung ausschließen",
           "ignored_knx": "KNX-Objekt-IDs von der Logikplan-Verbindung ausschließen",
           "function_plan_backup_retention_months": "Aufbewahrung verwaister Backups",
+          "config_backup_directory": "Verzeichnis für Konfigurations-Backups",
+          "config_backup_max_count": "Konfigurations-Backups behalten",
           "bus_watchdog_enabled": "Bus-Auslastungs-Watchdog aktivieren",
           "bus_watchdog_auto_reboot": "Automatischen Comexio-Neustart bei Notfall-Busauslastung erlauben",
           "function_plan_watchdog_notify": "Logikplan-Watchdog: Push an",
@@ -218,6 +229,8 @@
           "ignored_markers": "Komma-, Semikolon-, Leerzeichen- oder Punkt-getrennte Merker-IDs und Bereiche, mit oder ohne 'M'-Präfix (z.B. '123, 456; 789' oder 'M123, M456' oder '8-12'). Nur Merker mit Beschreibung können ignoriert werden. Eine einzelne ID, die nicht mehr existiert, wird automatisch entfernt; ein Bereich bleibt wie eingegeben und gilt auch für später angelegte IDs.",
           "ignored_knx": "Komma-, Semikolon-, Leerzeichen- oder Punkt-getrennte KNX-Objekt-IDs und Bereiche, mit oder ohne 'K'-Präfix (z.B. '123, 456; 789' oder 'K123, K456' oder '8-12'). Nur KNX-Objekte mit Beschreibung können ignoriert werden. Eine einzelne ID, die nicht mehr existiert, wird automatisch entfernt; ein Bereich bleibt wie eingegeben und gilt auch für später angelegte IDs.",
           "function_plan_backup_retention_months": "Ist das neueste Backup eines direkt in Comexio gelöschten Plans älter als diese Frist, fragt eine Reparaturmeldung, ob seine Backups gelöscht oder behalten werden — ohne deine Bestätigung wird nichts gelöscht. Backups eines noch existierenden Plans sind davon nie betroffen. Die Action 'Function Plan Purge Orphaned Backups' löscht alle abgelaufenen auf einmal.",
+          "config_backup_directory": "Wohin die Option „Backup“ beim Comexio-OS-Update die Konfiguration von Comexio speichert, auf dem Home-Assistant-Server. Das Verzeichnis muss in Home Assistant erlaubt sein (allowlist_external_dirs; das Konfigurationsverzeichnis immer; nie dessen Ordner www, der öffentlich ist). Mit den Dateien lässt sich die Installation samt Passwörtern wiederherstellen: nur der Besitzer erhält Zugriff. Leer lassen für den Standard (comexio_backups im Konfigurationsverzeichnis).",
+          "config_backup_max_count": "Wie viele Konfigurations-Backups dieses Comexio im Verzeichnis bleiben. Beim Schreiben eines neuen wird das älteste über dieser Zahl gelöscht. Angefasst werden nur Dateien, die diese Integration für dieses Comexio benannt hat.",
           "bus_watchdog_enabled": "Bei anhaltendem Anstieg der Busauslastung werden die von HA verwalteten Cluster-Logikpläne automatisch (von hinten nach vorne) neu gestartet, um die Auslastung zu entlasten. Greift nicht destruktiv in die Comexio-Anlage selbst ein.",
           "bus_watchdog_auto_reboot": "Liegt die Busauslastung im Schnitt über 90 % für 5 Minuten, wird ein SOFORTIGER, unbestätigter kompletter Comexio-Neustart ausgelöst. Standardmäßig aus — erst aktivieren, wenn du dem Mechanismus vertraust.",
           "function_plan_watchdog_notify": "Benachrichtigungsdienste (z. B. notify.mobile_app_dein_handy), die eine Push-Meldung bekommen, wenn ein überwachter Logikplan stoppt (von HA verwaltet oder unten als eigener Plan gewählt). Die Meldung hat einen Knopf „Plan starten“ und verschwindet wieder, sobald der Plan läuft. Wird ein überwachter eigener Plan in Comexio gelöscht, kommt ebenfalls ein Push, mit den Knöpfen „Wiederherstellen“ (aus seinem neuesten Backup, als neuer Plan) und „Nicht mehr überwachen“; trägt seine ID inzwischen einen anderen Plan (umbenannt oder ID neu vergeben), nur „Nicht mehr überwachen“ — Wiederherstellen oder Umbenennung übernehmen dann in der Reparaturmeldung. Zeigt Comexio ein anderes TLS-Zertifikat als das gepinnte, bekommen sie außerdem einen dringenden Push. Leer lassen für keinen Push; die Reparaturmeldung kommt in jedem Fall.",
@@ -238,6 +251,9 @@
     },
     "error": {
       "invalid_number": "Bitte eine gültige Ganzzahl eingeben.",
+      "backup_directory_not_absolute": "Das Backup-Verzeichnis muss ein absoluter Pfad sein.",
+      "backup_directory_not_allowed": "Home Assistant erlaubt dieses Verzeichnis nicht. Trage es in der Konfiguration unter allowlist_external_dirs ein oder wähle ein Verzeichnis unterhalb des Konfigurationsverzeichnisses.",
+      "backup_directory_public": "Dieses Verzeichnis liefert Home Assistant ohne Anmeldung aus (www). Wähle ein anderes Verzeichnis; das Backup enthält die Passwörter der Installation.",
       "invalid_schema": "Ungültiges Namensschema. Nur die aufgeführten Variablennamen in geschweiften Klammern verwenden und jede Klammer schließen.",
       "invalid_url": "Gib eine http://- oder https://-URL mit Host ein, ohne Pfad, Query oder Zugangsdaten.",
       "loopback_url": "Eine Loopback-Adresse (localhost, 127.x, 0.0.0.0) ist von Comexio aus nicht erreichbar.",
@@ -343,6 +359,9 @@
       },
       "api_write_errors": {
         "name": "API-Schreibfehler"
+      },
+      "config_backup": {
+        "name": "Letztes Konfigurations-Backup"
       },
       "connection": {
         "name": "Verbindung",
