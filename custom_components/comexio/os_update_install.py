@@ -88,7 +88,10 @@ END_VERSION_UNREADABLE = "version_unreadable"
 _FAILURES = {
     END_NOT_INSTALLED: "Comexio answers with the old version and installs nothing.",
     END_TIMEOUT: f"The new version did not show up within {OS_UPDATE_TIMEOUT_SEC // 60} minutes.",
-    END_CERTIFICATE: "Comexio presents another certificate than the pinned one, so the update cannot be followed.",
+    END_CERTIFICATE: (
+        "Comexio presents another certificate than the pinned one, so it is not known whether the update worked."
+        " Check the version in Comexio and, if a certificate repair is open, decide on it in Settings > Repairs."
+    ),
     END_LOGIN_REFUSED: "Comexio refuses the login, so the update cannot be followed.",
     END_ERROR: "Following the update failed, see the Home Assistant log.",
     END_VERSION_UNREADABLE: (
@@ -96,7 +99,7 @@ _FAILURES = {
     ),
 }
 # Why a new login did not work, where that is no restart (api.last_login_error).
-_LOGIN_ENDS = {LOGIN_ERROR_CERTIFICATE: END_CERTIFICATE, LOGIN_ERROR_REJECTED: END_LOGIN_REFUSED}
+_LOGIN_ENDS = {LOGIN_ERROR_REJECTED: END_LOGIN_REFUSED}
 # A dotted version of its own, never a part of a date such as 15.12.2026 or 2026.12.15.
 _VERSION_RE = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){1,3}(?!\.?\d)")
 
@@ -403,6 +406,8 @@ class _OsUpdateFollower:
         self._version_unreadable = False  # of the last answer
         self._last_error: ComexioError | None = None
         self._noted_errors: set[type[ComexioError]] = set()
+        # Comexio answers with a certificate other than the pinned one: what a finished update usually brings.
+        self._certificate_pending = False
 
     async def async_wait(self) -> str:
         loop = asyncio.get_running_loop()
@@ -420,7 +425,9 @@ class _OsUpdateFollower:
                 type(self._last_error).__name__,
                 one_line(str(self._last_error)[:200]),
             )
-        return END_TIMEOUT
+        if self._gone():  # the reload of an accepted certificate may land in the last step
+            return END_GONE
+        return END_CERTIFICATE if self._certificate_pending else END_TIMEOUT
 
     def _gone(self) -> bool:
         return self._coordinator.unloading or self._api.session_is_gone
@@ -431,7 +438,8 @@ class _OsUpdateFollower:
             version = await self._api.os_server_version()
             status = await self._api.os_update_status()
         except ComexioCertificateMismatchError:
-            return END_CERTIFICATE
+            self._wait_for_certificate()
+            return None
         except ComexioError as err:
             return self._unanswered(err)
         except RuntimeError as err:
@@ -439,6 +447,7 @@ class _OsUpdateFollower:
                 return END_GONE
             raise
         self._last_error = None
+        self._certificate_pending = False
         self._noted_errors.clear()  # the next outage is logged again
         # A version alone is not the end while the installation still runs and no restart was seen.
         if self._reached(version) and (self._restarting or not status.running):
@@ -459,14 +468,36 @@ class _OsUpdateFollower:
         """A reading without an answer: how it ends the following, None while Comexio just restarts."""
         if self._gone():
             return END_GONE
-        if isinstance(err, ComexioAuthenticationError) and (end := _LOGIN_ENDS.get(self._api.last_login_error)):
-            return end
+        if isinstance(err, ComexioAuthenticationError):
+            if self._api.last_login_error == LOGIN_ERROR_CERTIFICATE:
+                self._wait_for_certificate()
+                return None
+            if end := _LOGIN_ENDS.get(self._api.last_login_error):
+                return end
         self._last_error = err
         self._note_restarting(err)
         return None
 
+    def _wait_for_certificate(self) -> None:
+        """Comexio is up again with another certificate: no end, the pin is replaced meanwhile.
+
+        A finished installation usually brings a new certificate. The rule of certificate_auto_accept.py pins it a
+        minute later (the entry reloads and the following ends quietly, the entity then reads the new version) or
+        the user decides in the repair. Until then Comexio cannot be read, so the version is not known. When the time
+        is up and the certificate is still not accepted, the end is END_CERTIFICATE, not a timeout.
+        """
+        self._idle_since = None
+        if not self._certificate_pending:
+            self._certificate_pending = True
+            _LOGGER.info(
+                "[%s] Comexio presents another certificate than the pinned one during the OS update; "
+                "waiting for it to be accepted",
+                self._coordinator.server_id,
+            )
+
     def _note_restarting(self, err: ComexioError) -> None:
         self._idle_since = None
+        self._certificate_pending = False  # Comexio answers otherwise now: a restart, not a waiting for a pin
         if type(err) not in self._noted_errors:
             self._noted_errors.add(type(err))
             # A lost connection is what a restart looks like; any other error is worth a look, though it may be one too.

@@ -236,11 +236,6 @@ def _bug() -> Exception:
     ("reading", "end"),
     [
         pytest.param((OLD, False), install.END_NOT_INSTALLED, id="installs nothing"),
-        pytest.param(
-            ComexioCertificateMismatchError("other", expected="a", actual="b"),
-            install.END_CERTIFICATE,
-            id="another certificate",
-        ),
         pytest.param(_bug(), install.END_ERROR, id="unexpected error"),
         pytest.param(RuntimeError("something else"), install.END_ERROR, id="another RuntimeError"),
     ],
@@ -939,22 +934,106 @@ async def test_without_an_offer_the_state_is_not_asked(states: Any) -> None:
     api.os_update_status.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("login_error", "end"),
-    [(LOGIN_ERROR_CERTIFICATE, install.END_CERTIFICATE), (LOGIN_ERROR_REJECTED, install.END_LOGIN_REFUSED)],
-)
 @_sync
-async def test_a_login_that_cannot_work_ends_the_following(
-    states: Any, notification: Any, login_error: str, end: str
-) -> None:
+async def test_a_refused_login_ends_the_following(states: Any, notification: Any) -> None:
     api = _Comexio(ComexioAuthenticationError("lapsed"))
-    api.last_login_error = login_error
+    api.last_login_error = LOGIN_ERROR_REJECTED
     coordinator = await _coordinator(api, states)
 
     await _install(coordinator)
 
     assert api.reads == 1
-    _assert_offered_again(coordinator, states, notification, install._FAILURES[end])
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_LOGIN_REFUSED])
+
+
+def _other_certificate_reading() -> Exception:
+    return ComexioCertificateMismatchError("other", expected="a", actual="b")
+
+
+def _other_certificate_at_login(api: _Comexio) -> Exception:
+    api.last_login_error = LOGIN_ERROR_CERTIFICATE
+    return ComexioAuthenticationError("lapsed")
+
+
+@pytest.mark.parametrize("at_login", [False, True], ids=["on a reading", "at the login"])
+@_sync
+async def test_another_certificate_after_the_restart_does_not_end_the_following(
+    states: Any, notification: Any, caplog: pytest.LogCaptureFixture, at_login: bool
+) -> None:
+    # A finished installation usually brings a new certificate: the follower waits until it is accepted.
+    api = _Comexio()
+    refused = functools.partial(_other_certificate_at_login, api) if at_login else _other_certificate_reading
+    api.readings = [ComexioConnectionError("restarting"), refused, refused, refused, (NEW, False)]
+    coordinator = await _coordinator(api, states)
+
+    with caplog.at_level(logging.INFO, logger=install.__name__):
+        await _install(coordinator)
+
+    assert api.reads == 5
+    assert caplog.text.count("waiting for it to be accepted") == 1
+    assert "finished" in notification.call_args.kwargs["title"]
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_the_certificate_that_is_accepted_by_a_reload_ends_the_following_quietly(
+    states: Any, notification: Any
+) -> None:
+    # The rule of certificate_auto_accept.py pins the certificate and reloads the entry: the following is over.
+    api = _Comexio()
+    coordinator = await _coordinator(api, states)
+
+    def reload() -> Exception:
+        coordinator.unloading = True
+        return _other_certificate_reading()
+
+    api.readings = [ComexioConnectionError("restarting"), _other_certificate_reading, reload]
+
+    await _install(coordinator)
+
+    notification.assert_not_called()
+    coordinator.async_request_refresh.assert_not_awaited()
+    _assert_released(coordinator)
+
+
+@_sync
+async def test_a_certificate_that_is_never_accepted_ends_as_that_when_the_time_is_up(
+    states: Any, notification: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "OS_UPDATE_TIMEOUT_SEC", 0.05)
+    api = _Comexio(_other_certificate_reading)
+    coordinator = await _coordinator(api, states)
+
+    await _install(coordinator)
+
+    assert api.reads > 1  # it kept reading until the time was up
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_CERTIFICATE])
+    assert "Settings > Repairs" in notification.call_args.args[1]
+
+
+@_sync
+async def test_another_outage_after_the_certificate_ends_as_a_timeout(
+    states: Any, notification: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "OS_UPDATE_TIMEOUT_SEC", 0.05)
+    coordinator = await _coordinator(_Comexio(_other_certificate_reading, ComexioConnectionError("restarting")), states)
+
+    await _install(coordinator)
+
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_TIMEOUT])
+
+
+@_sync
+async def test_a_certificate_that_was_accepted_again_is_no_longer_waited_for(
+    states: Any, notification: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The mismatch is over after one good reading; an installation that then runs out of time ends as a timeout.
+    monkeypatch.setattr(install, "OS_UPDATE_TIMEOUT_SEC", 0.05)
+    coordinator = await _coordinator(_Comexio(_other_certificate_reading, (OLD, True)), states)
+
+    await _install(coordinator)
+
+    _assert_offered_again(coordinator, states, notification, install._FAILURES[install.END_TIMEOUT])
 
 
 @_sync
