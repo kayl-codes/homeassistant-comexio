@@ -80,6 +80,8 @@ Jede Unterstützung wird sehr geschätzt. Danke!
 
 📖 **[Unterstützte Hardware →](docs/SUPPORTED_HARDWARE.md#-deutsch)** — welche Erweiterungen und Quickbus-Geräte getestet sind und was noch nicht funktioniert.
 
+<!-- ha-marketplace:exclude-start -->
+
 ## 🚀 Installation
 
 ### Option 1: Marketplace / HACS (Empfohlen)
@@ -98,6 +100,8 @@ Hast du sie früher als benutzerdefiniertes Repository hinzugefügt, musst du ni
 1. Lade dir das Repository als ZIP herunter.
 2. Kopiere den Ordner `comexio` in dein `custom_components` Verzeichnis von Home Assistant.
 3. Starte Home Assistant neu.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚙️ Konfiguration (Setup)
 
@@ -451,6 +455,8 @@ Every contribution is greatly appreciated. Thank you for your support!
 
 📖 **[Supported hardware →](docs/SUPPORTED_HARDWARE.md)** — which extensions and Quickbus devices are tested, and what does not work yet.
 
+<!-- ha-marketplace:exclude-start -->
+
 ## 🚀 Installation
 
 ### Option 1: Marketplace / HACS (Recommended)
@@ -469,6 +475,8 @@ If you added it earlier as a custom repository, you don't have to change anythin
 1. Download this repository as a ZIP file.
 2. Copy the `comexio` folder into your `custom_components` directory of Home Assistant.
 3. Restart Home Assistant.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚙️ Configuration (Setup)
 
