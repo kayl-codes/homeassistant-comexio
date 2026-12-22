@@ -966,9 +966,23 @@ OS_UPDATE_RETRY_MAX = 5
 OS_UPDATE_FOLLOW_INTERVAL_SEC = 10
 OS_UPDATE_TIMEOUT_SEC = 1800
 OS_UPDATE_IDLE_GIVE_UP_SEC = 300
-# The progress the entity shows: Comexio took the job / Comexio does not answer (it restarts). 100 % is the end.
+# The progress the entity shows: Comexio took the job / Comexio does not answer (it restarts) / Comexio answers again
+# and the version is still to be checked. 100 % is the end. Between STARTED and RESTARTING every new text of Comexio
+# moves the bar on by a part of what is left, up to OS_UPDATE_PROGRESS_MESSAGES_CEILING (below RESTARTING, so a
+# text never shows the restart): the number and the wording of Comexio's steps are not known, so this is an estimate.
 OS_UPDATE_PROGRESS_STARTED = 25
-OS_UPDATE_PROGRESS_RESTARTING = 50
+OS_UPDATE_PROGRESS_MESSAGES_CEILING = 74
+OS_UPDATE_PROGRESS_RESTARTING = 75
+OS_UPDATE_PROGRESS_REACHABLE = 99
+OS_UPDATE_PROGRESS_MESSAGES_DECAY = 0.7
+
+
+def os_update_message_progress(changes: int) -> int:
+    """The progress after Comexio's progress text changed `changes` times: STARTED for none, then ever smaller steps."""
+    span = OS_UPDATE_PROGRESS_MESSAGES_CEILING - OS_UPDATE_PROGRESS_STARTED
+    return OS_UPDATE_PROGRESS_STARTED + int(span * (1 - OS_UPDATE_PROGRESS_MESSAGES_DECAY ** max(changes, 0)))
+
+
 # Comexio's own progress text during an installation: shown as this attribute of the update entity, and logged at
 # INFO for the first OS_UPDATE_INFO_LOG_MAX changes of one installation (debug after that, a text with a counter in it
 # must not flood the log).

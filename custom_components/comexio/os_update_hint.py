@@ -109,16 +109,32 @@ class OsUpdateHint:
         self._message = None
         self._changed()
 
-    def show_message(self, message: str) -> None:
-        """Show Comexio's progress text (on one line). Never raises, like show_progress."""
+    def show_message(self, message: str, progress: int | None = None) -> None:
+        """Show Comexio's progress text (on one line), and with it the progress it stands for if that is further.
+
+        Never raises, like show_progress. One state write for both.
+        """
+        moved = self._raise_progress(progress) if progress is not None else False
         if message != self._message:
             self._message = message
+            moved = True
+        if moved:
             self._changed()
 
     def show_progress(self, percentage: int) -> None:
-        """Show how far the installation is. Never raises: a state that cannot be shown must not end the following."""
+        """Show how far the installation is. Never raises: a state that cannot be shown must not end the following.
+
+        The bar only moves on within one installation: a lower value (a short outage after the restart was shown, a
+        text that comes late) is ignored.
+        """
+        if self._raise_progress(percentage):
+            self._changed()
+
+    def _raise_progress(self, percentage: int) -> bool:
+        if self._percentage is not None and percentage <= self._percentage:
+            return False
         self._percentage = percentage
-        self._changed()
+        return True
 
     def end_install(self, *, keep_offer: bool, done: bool = False) -> None:
         """The installation is over: the offer stays (it failed), or goes (done, or the entry goes)."""
