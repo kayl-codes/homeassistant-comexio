@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); version
 
 ## [Unreleased]
 
+### ✨ New Features
+- **Finer progress of a Comexio OS update (#374):** the update entity "Comexio OS" now moves the bar with every progress text Comexio reports, from 25 % up to 74 % (each text moves it by a smaller part of what is left; an estimate, as Comexio does not say how many steps there are). A restart shows 75 %, Comexio answering again 99 %, and the new version 100 %. The bar never goes back within one installation. Not yet verified against a real installation run.
+
 ---
 
 ## [0.50.0] — 2026-12-19
