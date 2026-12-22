@@ -755,6 +755,20 @@ async def test_the_progress_only_moves_on_within_one_installation(signals: Any) 
 
 
 @_sync
+async def test_ending_an_installation_lets_the_next_one_start_at_its_own_progress(signals: Any) -> None:
+    hint = _hint()
+    hint.begin_install()
+    hint.show_progress(99)
+
+    hint.end_install(keep_offer=True)
+
+    assert hint.percentage is None  # the end clears the bar, so the next installation is not held back by 99 %
+    hint.begin_install()
+    hint.show_progress(25)
+    assert hint.percentage == 25
+
+
+@_sync
 async def test_a_text_and_its_progress_are_one_state_write(signals: Any) -> None:
     hint = _hint()
     hint.begin_install()
