@@ -15,3 +15,7 @@ idna>=3.15
 # certifi: homeassistant only sets a floor (>=2021.5.30); this one keeps out the emSign roots with
 # compromised intermediates (PYSEC-2026-4320), so OSV-Scanner resolves a fixed version too.
 certifi>=2026.10.19
+# habluetooth: homeassistant 2026.10.4 only asks for >=4.0, so pip drifts to the newest one. 10.0.1 no longer has
+# habluetooth.util.recover_adapter (it calls recover_adapter_with_result now), which pytest-homeassistant-custom-component
+# 0.13.375 still patches: every HA test errors at setup. 9.0.0 is the version the green runs used. Lift the pin with the next pytest-homeassistant-custom-component release.
+habluetooth==9.0.0
