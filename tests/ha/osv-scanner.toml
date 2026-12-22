@@ -7,7 +7,8 @@
 # on an HA bump. Any NEW advisory still fails the scan; every entry expires so it gets re-checked.
 
 # --- Pillow 12.3.0: Home Assistant Core's own exact pin (homeassistant==2026.10.4 requires
-# Pillow==12.3.0; still pinned in 2026.10.4). The integration never imports PIL. All fixed in 13.0.0.
+# Pillow==12.3.0; still pinned in 2026.10.4). The integration never imports PIL. All but GHSA-rr9w-vmjp-9cg9
+# (below) fixed in 13.0.0.
 [[IgnoredVulns]]
 id = "GHSA-462x-pgg6-55fp"
 ignoreUntil = 2027-03-31
@@ -222,6 +223,14 @@ reason = "Pillow==12.3.0 is pinned by homeassistant==2026.10.4 (test-only toolch
 id = "GHSA-wqgw-9xfh-qf2g"
 ignoreUntil = 2027-03-31
 reason = "Pillow==12.3.0 is pinned by homeassistant==2026.10.4 (test-only toolchain); fixed in 13.0.0 by HA's own bump"
+
+# --- Pillow 12.3.0, GHSA-rr9w-vmjp-9cg9 (ImageMath integer division/modulo, CVE-2026-137940, published
+# 2026-12-22): no fixed release yet - the advisory covers every version up to and including 13.0.0, the
+# newest on PyPI. Same HA pin and reason as above. Re-check on an HA bump and on every new Pillow release.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-03-31
+reason = "Pillow==12.3.0 is pinned by homeassistant==2026.10.4 (test-only toolchain); affects every release up to 13.0.0, no fix exists yet"
 
 # --- orjson 3.11.9: Home Assistant Core's own exact pin (homeassistant==2026.10.4 requires
 # orjson==3.11.9). The integration never imports orjson. No fixed release exists: all three advisories
