@@ -198,7 +198,9 @@ The entity can also install the release; it is sent once, and only when you choo
 | Progress | Meaning |
 |---|---|
 | 25 % | Comexio took the job and is installing |
-| 50 % | Comexio does not answer: it restarts |
+| 26–74 % | Comexio reports a new progress text: each one moves the bar on by a part of what is left (an estimate, the number of steps is not known; never beyond 74 %) |
+| 75 % | Comexio does not answer: it restarts |
+| 99 % | Comexio answers again; the version is still to be checked |
 | 100 % | Comexio answers with the new version; the entity shows it as installed and a notification says so |
 
 With **Backup** ticked, the integration first downloads Comexio's configuration and saves it as `Konfiguration_<server>_<OS version>_<date_time>.cfg` in a directory on the Home Assistant server (options *Configuration backup directory*, default `comexio_backups` in the config directory, and *Configuration backups to keep*, default 3; see the [Configuration guide](docs/CONFIGURATION.md)). If the backup fails, the update is not started. The file holds the installation's passwords and is readable only by its owner; restoring it is done in the Comexio Studio. The diagnostic sensor `Last configuration backup` shows when the last one was taken. While Comexio installs, the text it reports itself appears, where it gives one, as the attribute `installation_message` of the entity.
@@ -569,7 +571,9 @@ Die Entität kann die Version auch installieren; das geschieht genau einmal und 
 | Fortschritt | Bedeutung |
 |---|---|
 | 25 % | Comexio hat den Auftrag angenommen und installiert |
-| 50 % | Comexio antwortet nicht: Es startet neu |
+| 26–74 % | Comexio meldet einen neuen Fortschrittstext: Jeder rückt den Balken um einen Teil des Rests vor (eine Schätzung, die Zahl der Schritte ist nicht bekannt; nie über 74 %) |
+| 75 % | Comexio antwortet nicht: Es startet neu |
+| 99 % | Comexio antwortet wieder; die Version ist noch zu prüfen |
 | 100 % | Comexio antwortet mit der neuen Version; die Entität zeigt sie als installiert, eine Benachrichtigung bestätigt es |
 
 Mit gesetztem **Backup** lädt die Integration zuerst die Konfiguration von Comexio herunter und speichert sie als `Konfiguration_<Server>_<OS-Version>_<Datum_Uhrzeit>.cfg` in einem Verzeichnis auf dem Home-Assistant-Server (Optionen *Verzeichnis für Konfigurations-Backups*, Standard `comexio_backups` im Konfigurationsverzeichnis, und *Konfigurations-Backups behalten*, Standard 3; siehe die [Konfigurationsanleitung](docs/CONFIGURATION.md)). Schlägt das Backup fehl, wird das Update nicht gestartet. Die Datei enthält die Passwörter der Installation und ist nur für ihren Besitzer lesbar; eingespielt wird sie im Comexio Studio. Der Diagnose-Sensor `Letztes Konfigurations-Backup` zeigt, wann das letzte entstanden ist. Während Comexio installiert, erscheint der Text, den Comexio selbst meldet (wo es einen nennt), als Attribut `installation_message` der Entität.

@@ -738,6 +738,39 @@ async def test_the_progress_is_shown_while_installing_and_the_entity_is_told(sig
     assert signals.call_count == 2
 
 
+@_sync
+async def test_the_progress_only_moves_on_within_one_installation(signals: Any) -> None:
+    hint = _hint()
+    hint.begin_install()
+    hint.show_progress(75)
+    calls = signals.call_count
+
+    hint.show_progress(25)
+    hint.show_progress(75)
+
+    assert (hint.percentage, signals.call_count) == (75, calls)  # nothing lower or equal: no write either
+    hint.begin_install()
+    hint.show_progress(25)
+    assert hint.percentage == 25  # a new installation starts over
+
+
+@_sync
+async def test_a_text_and_its_progress_are_one_state_write(signals: Any) -> None:
+    hint = _hint()
+    hint.begin_install()
+    calls = signals.call_count
+
+    hint.show_message("Unpacking", 40)
+
+    assert (hint.message, hint.percentage, signals.call_count) == ("Unpacking", 40, calls + 1)
+    hint.show_message("Unpacking", 30)  # the same text, a lower progress: nothing to show
+    assert (hint.percentage, signals.call_count) == (40, calls + 1)
+    hint.show_message("Unpacking", 45)  # the same text, a higher progress: one write
+    assert (hint.percentage, signals.call_count) == (45, calls + 2)
+    hint.show_message("Installing", 20)  # a new text, a lower progress: the text only, the bar stays
+    assert (hint.message, hint.percentage, signals.call_count) == ("Installing", 45, calls + 3)
+
+
 @pytest.mark.parametrize("done", [True, False])
 @_sync
 async def test_a_finished_installation_shows_the_new_version_and_a_failed_one_keeps_the_offer(
