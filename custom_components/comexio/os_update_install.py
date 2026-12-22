@@ -41,10 +41,12 @@ from .const import (
     OS_UPDATE_FOLLOW_INTERVAL_SEC,
     OS_UPDATE_IDLE_GIVE_UP_SEC,
     OS_UPDATE_INFO_LOG_MAX,
+    OS_UPDATE_PROGRESS_REACHABLE,
     OS_UPDATE_PROGRESS_RESTARTING,
     OS_UPDATE_PROGRESS_STARTED,
     OS_UPDATE_TIMEOUT_SEC,
     one_line,
+    os_update_message_progress,
 )
 
 if TYPE_CHECKING:
@@ -454,13 +456,14 @@ class _OsUpdateFollower:
         self._noted_errors.clear()  # the next outage is logged again
         self._note_info(status.info)
         # A version alone is not the end while the installation still runs and no restart was seen.
-        if self._reached(version) and (self._restarting or not status.running):
+        done = self._reached(version) and (self._restarting or not status.running)
+        if self._restarting and (done or not status.running):
+            self._coordinator.os_update_hint.show_progress(OS_UPDATE_PROGRESS_REACHABLE)
+        if done:
             return END_DONE
         if status.running:
             self._idle_since = None
-            if self._restarting:  # a short outage, not the restart
-                self._restarting = False
-                self._coordinator.os_update_hint.show_progress(OS_UPDATE_PROGRESS_STARTED)
+            self._restarting = False  # after a drop: a short outage, not the restart; the bar does not go back
             return None
         if self._idle_since is None:
             self._idle_since = now
@@ -494,7 +497,7 @@ class _OsUpdateFollower:
             self._coordinator.server_id,
             text,
         )
-        self._coordinator.os_update_hint.show_message(text)
+        self._coordinator.os_update_hint.show_message(text, os_update_message_progress(self._info_changes))
 
     def _wait_for_certificate(self) -> None:
         """Comexio is up again with another certificate: no end, the pin is replaced meanwhile.

@@ -29,8 +29,11 @@ from custom_components.comexio.const import (
     CONFIG_BACKUP_MAX_COUNT_DEFAULT,
     LOGIN_ERROR_CERTIFICATE,
     LOGIN_ERROR_REJECTED,
+    OS_UPDATE_PROGRESS_MESSAGES_CEILING,
+    OS_UPDATE_PROGRESS_REACHABLE,
     OS_UPDATE_PROGRESS_RESTARTING,
     OS_UPDATE_PROGRESS_STARTED,
+    os_update_message_progress,
 )
 from custom_components.comexio.coordinator import ComexioCoordinator
 from custom_components.comexio.os_update_hint import OsUpdateHint
@@ -153,7 +156,9 @@ def _assert_released(coordinator: Any) -> None:
 
 
 @_sync
-async def test_the_progress_goes_from_started_over_restarting_to_done(states: Any, notification: Any) -> None:
+async def test_the_progress_goes_from_started_over_restarting_and_reachable_to_done(
+    states: Any, notification: Any
+) -> None:
     lost = ComexioConnectionError("restarting")
     api = _Comexio((OLD, True), lost, lost, (NEW, False))
     coordinator = await _coordinator(api, states)
@@ -162,7 +167,11 @@ async def test_the_progress_goes_from_started_over_restarting_to_done(states: An
 
     assert reason == install.START_SENT
     api.start_os_update.assert_awaited_once_with()
-    assert _shown(states) == [OS_UPDATE_PROGRESS_STARTED, OS_UPDATE_PROGRESS_RESTARTING]
+    assert _shown(states) == [
+        OS_UPDATE_PROGRESS_STARTED,
+        OS_UPDATE_PROGRESS_RESTARTING,
+        OS_UPDATE_PROGRESS_REACHABLE,
+    ]
     hint = coordinator.os_update_hint
     # Done: the new version is shown at once, with no offer left.
     assert (hint.installed, hint.offered, hint.percentage) == (NEW, None, None)
@@ -191,13 +200,14 @@ async def test_the_sync_lock_is_held_while_comexio_installs(states: Any, notific
 
 
 @_sync
-async def test_a_short_outage_goes_back_to_the_started_progress(states: Any, notification: Any) -> None:
+async def test_a_short_outage_does_not_take_the_progress_back(states: Any, notification: Any) -> None:
     api = _Comexio((OLD, True), ComexioConnectionError("busy"), (OLD, True), (NEW, False))
     coordinator = await _coordinator(api, states)
 
     await _install(coordinator)
 
-    assert _shown(states) == [OS_UPDATE_PROGRESS_STARTED, OS_UPDATE_PROGRESS_RESTARTING, OS_UPDATE_PROGRESS_STARTED]
+    # Comexio installs on after the outage: the bar stays where it was and Comexio is not "reachable" yet.
+    assert _shown(states) == [OS_UPDATE_PROGRESS_STARTED, OS_UPDATE_PROGRESS_RESTARTING]
 
 
 @pytest.mark.parametrize(
@@ -1342,3 +1352,145 @@ async def test_the_progress_text_goes_with_the_installation(states: Any, notific
     await _install(coordinator)
 
     assert hint.message is None  # the end clears it, so the next installation starts without the old text
+
+
+@pytest.mark.parametrize(("changes", "expected"), [(0, 25), (1, 39), (2, 49), (3, 57)])
+def test_the_progress_of_comexios_texts_starts_at_started_with_ever_smaller_steps(changes: int, expected: int) -> None:
+    assert os_update_message_progress(changes) == expected
+
+
+def test_the_progress_of_comexios_texts_never_reaches_the_restart() -> None:
+    values = [os_update_message_progress(changes) for changes in range(200)]
+
+    assert values == sorted(values)
+    assert values[0] == OS_UPDATE_PROGRESS_STARTED
+    assert max(values) <= OS_UPDATE_PROGRESS_MESSAGES_CEILING < OS_UPDATE_PROGRESS_RESTARTING
+    assert os_update_message_progress(-3) == OS_UPDATE_PROGRESS_STARTED
+
+
+@_sync
+async def test_every_new_text_of_comexio_moves_the_progress_on(states: Any) -> None:
+    api = _Comexio((OLD, True))
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    hint.begin_install()
+    hint.show_progress(OS_UPDATE_PROGRESS_STARTED)
+    follower = install._OsUpdateFollower(coordinator, NEW)
+    seen: list[int | None] = []
+
+    for step, text in enumerate(["Unpacking", "Unpacking", "", "Installing", "Cleaning up"]):
+        api.info = text
+        await follower._async_step(step)
+        seen.append(hint.percentage)
+
+    # The same text again and no text change nothing; each new text is a step, always below the restart.
+    assert seen == [os_update_message_progress(n) for n in (1, 1, 1, 2, 3)]
+    assert seen[-1] < OS_UPDATE_PROGRESS_RESTARTING
+
+
+@_sync
+async def test_a_text_after_the_restart_does_not_take_the_progress_back(states: Any) -> None:
+    lost = ComexioConnectionError("restarting")
+    api = _Comexio(lost, (OLD, True))
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    hint.begin_install()
+    follower = install._OsUpdateFollower(coordinator, NEW)
+
+    await follower._async_step(0)
+    assert hint.percentage == OS_UPDATE_PROGRESS_RESTARTING
+    api.info = "Still installing"
+    await follower._async_step(1)
+
+    # Comexio answers and still installs: not reachable-and-checking yet, and the text does not lower the bar.
+    assert hint.percentage == OS_UPDATE_PROGRESS_RESTARTING
+    assert hint.message == "Still installing"
+
+
+@_sync
+async def test_comexio_answering_again_without_the_new_version_shows_reachable(states: Any) -> None:
+    lost = ComexioConnectionError("restarting")
+    api = _Comexio(lost, (OLD, False))
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    hint.begin_install()
+    follower = install._OsUpdateFollower(coordinator, NEW)
+
+    await follower._async_step(0)
+    assert await follower._async_step(1) is None
+
+    assert hint.percentage == OS_UPDATE_PROGRESS_REACHABLE
+
+
+@_sync
+async def test_the_new_version_after_the_restart_shows_reachable_even_while_comexio_still_says_running(
+    states: Any,
+) -> None:
+    api = _Comexio(ComexioConnectionError("restarting"), (NEW, True))
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    hint.begin_install()
+    follower = install._OsUpdateFollower(coordinator, NEW)
+
+    await follower._async_step(0)
+    end = await follower._async_step(1)
+
+    # Done only because the restart was seen; the bar showed 99 % on the way.
+    assert (end, hint.percentage) == (install.END_DONE, OS_UPDATE_PROGRESS_REACHABLE)
+
+
+@_sync
+async def test_another_certificate_after_the_restart_keeps_the_restart_progress(states: Any) -> None:
+    api = _Comexio(ComexioConnectionError("restarting"), _other_certificate_reading)
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    hint.begin_install()
+    follower = install._OsUpdateFollower(coordinator, NEW)
+
+    await follower._async_step(0)
+    await follower._async_step(1)
+
+    # Comexio is up, but its version cannot be read: neither 99 % nor a step back.
+    assert hint.percentage == OS_UPDATE_PROGRESS_RESTARTING
+
+
+@_sync
+async def test_an_end_without_a_seen_outage_goes_from_started_straight_to_done(states: Any, notification: Any) -> None:
+    coordinator = await _coordinator(_Comexio((OLD, True), (NEW, False)), states)
+
+    await _install(coordinator)
+
+    assert _shown(states) == [OS_UPDATE_PROGRESS_STARTED]  # no restart seen, so no 75 % and no 99 %
+
+
+@_sync
+async def test_a_second_outage_after_reachable_does_not_take_the_progress_back(states: Any) -> None:
+    lost = ComexioConnectionError("restarting")
+    api = _Comexio(lost, (OLD, False), lost)
+    coordinator = await _coordinator(api, states)
+    hint = coordinator.os_update_hint
+    hint.begin_install()
+    follower = install._OsUpdateFollower(coordinator, NEW)
+
+    for step in range(3):
+        await follower._async_step(step)
+
+    assert hint.percentage == OS_UPDATE_PROGRESS_REACHABLE
+    assert _shown(states) == [OS_UPDATE_PROGRESS_RESTARTING, OS_UPDATE_PROGRESS_REACHABLE]
+
+
+@_sync
+async def test_a_text_that_does_not_move_the_bar_is_still_one_state_write(states: Any) -> None:
+    lost = ComexioConnectionError("restarting")
+    api = _Comexio(lost, (OLD, True))
+    coordinator = await _coordinator(api, states)
+    follower = install._OsUpdateFollower(coordinator, NEW)
+    coordinator.os_update_hint.begin_install()
+
+    await follower._async_step(0)
+    writes = len(states.seen)
+    api.info = "Still installing"
+    await follower._async_step(1)
+    await follower._async_step(2)  # the same text again
+
+    assert len(states.seen) == writes + 1  # the text only, the bar stays at 75 %
