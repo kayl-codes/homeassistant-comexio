@@ -3707,11 +3707,10 @@ class ComexioRefreshValuesButton(ComexioStableEntityIdMixin, CoordinatorEntity[C
 
 
 class ComexioFirmwareCheckButton(CoordinatorEntity[ComexioCoordinator], ButtonEntity):
-    """Button to force-run the extension firmware check outside its nightly window.
+    """Button that runs the extension firmware check, the only way it runs (#378).
 
     Comexio warns this call can briefly interrupt extension outputs — pressing it
-    deliberately accepts that risk (e.g. to test the update.* entities without waiting
-    for both the 04:00 window and a comexio_version change; see async_force_firmware_check).
+    deliberately accepts that risk (see async_force_firmware_check).
     """
 
     _attr_has_entity_name = True
@@ -3735,7 +3734,7 @@ class ComexioFirmwareCheckButton(CoordinatorEntity[ComexioCoordinator], ButtonEn
         }
 
     async def async_press(self) -> None:
-        """Force-run the firmware check, bypassing the comexio_version gate."""
+        """Run the firmware check."""
         _LOGGER.warning("[%s] Manual extension firmware check requested by user", self.server_id)
         start = time.monotonic()
         ran = await self.coordinator.async_force_firmware_check()

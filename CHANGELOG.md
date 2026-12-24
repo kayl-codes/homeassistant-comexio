@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); version
 
 ## [Unreleased]
 
+### 🐛 Bug Fixes & Refactoring
+- **The extension firmware check no longer runs on its own (#378):** after a Comexio OS update the integration ran the check once at 04:00 of the next night. Comexio warns that the check can interrupt extension outputs, and on one installation it switched off all outputs of an actuator module at 04:05, so a floor heating stayed off for 17 hours. The check now runs only when you press "Check Firmware Now". The `update.*` entities keep the result of the last check until then.
+
 ---
 
 ## [0.50.0] — 2026-12-19

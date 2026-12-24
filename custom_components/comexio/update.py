@@ -55,8 +55,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 class ComexioFirmwareUpdateBase(UpdateEntity):
     """Shared base for the extension firmware entities.
 
-    Deliberately NOT a CoordinatorEntity: firmware data changes only after the version-gated
-    nightly check (see coordinator._async_firmware_check_tick), which fires a dedicated
+    Deliberately NOT a CoordinatorEntity: firmware data changes only after the manual
+    check (see coordinator.async_force_firmware_check), which fires a dedicated
     dispatcher signal — coordinator-wide refreshes are irrelevant here.
 
     Read-only on purpose: Comexio's install call hasn't been captured yet, so no

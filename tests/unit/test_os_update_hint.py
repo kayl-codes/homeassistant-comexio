@@ -552,14 +552,13 @@ async def test_the_api_check_logs_in_again_after_a_lapsed_session(
     assert check.await_count == 2
 
 
-@pytest.mark.parametrize("force", [False, True])
 @_sync
-async def test_no_extension_firmware_check_while_comexio_installs(force: bool) -> None:
+async def test_no_extension_firmware_check_while_comexio_installs() -> None:
     coordinator = SimpleNamespace(
         os_update_hint=SimpleNamespace(installing=True), api=SimpleNamespace(session_is_gone=False)
     )
 
-    assert await ComexioCoordinator._async_firmware_check_tick(coordinator, force=force) is False
+    assert await ComexioCoordinator.async_force_firmware_check(coordinator) is False
 
 
 @_sync
