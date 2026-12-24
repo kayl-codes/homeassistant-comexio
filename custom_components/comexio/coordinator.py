@@ -130,8 +130,6 @@ from .const import (
     EMERGENCY_REBOOT_THRESHOLD_PCT,
     EMERGENCY_REBOOT_WINDOW_SEC,
     EVENT_PLAN_VALUE,
-    FIRMWARE_CHECK_HOUR,
-    FIRMWARE_CHECK_MINUTE,
     FIRST_POLL_RETRY_MAX_SEC,
     FIRST_POLL_RETRY_SEC,
     FULL_SETUP_ENTRIES,
@@ -1666,13 +1664,11 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # keepalive never re-arms it (the auto-stop stays in force for a forgotten tab).
         self.preview_instance_id: str = uuid.uuid4().hex
         # Extension firmware check: {name -> raw entry} from the last successful
-        # checkextension_fwupdate call (see async_start_firmware_update_check). Empty until
-        # the first check actually runs, which only happens once per comexio_version change.
-        # Persisted (see async_load_extension_firmware) so a restart doesn't reset update.*
-        # entities to Unknown and doesn't re-arm the version gate for no reason — the check
-        # itself is too risky to repeat just because the process restarted.
+        # checkextension_fwupdate call (see async_force_firmware_check). Empty until the user
+        # runs the check. Persisted (see async_load_extension_firmware) so a restart doesn't
+        # reset the update.* entities to Unknown — the check itself is too risky to repeat
+        # just because the process restarted.
         self.extension_firmware: dict[str, dict[str, Any]] = {}
-        self._last_checked_fw_version: str | None = None
         self._firmware_store: Store = Store(hass, 1, f"{DOMAIN}_extension_firmware_{self.server_id}")
         # Extension identity registry: {serial -> {"name": ext_name}}. Lets a Comexio-side
         # extension rename be detected (same stable serial, different name) and migrated in
@@ -5936,17 +5932,15 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_load_extension_firmware(self) -> None:
         """Restore the last checked firmware snapshot from disk (called once at setup).
 
-        Without this, every HA restart would reset extension_firmware to {} and
-        _last_checked_fw_version to None — the update.* entities would flip back to
-        Unknown, and the version gate would spuriously re-arm (a restart is not a real
-        version change), triggering an unnecessary extra run of the risky check at the
-        next nightly window.
+        Without this, every HA restart would reset extension_firmware to {} and the
+        update.* entities would flip back to Unknown until the user runs the check again.
+        An older store file may still hold a last_checked_fw_version (the former version
+        gate of the nightly check); it is ignored and dropped with the next save.
         """
         stored = await self._firmware_store.async_load()
         if not stored:
             return
         self.extension_firmware = stored.get("extension_firmware", {})
-        self._last_checked_fw_version = stored.get("last_checked_fw_version")
 
     async def async_load_extension_registry(self) -> None:
         """Restore the last known extension serial->name registry (called once at setup).
@@ -6118,7 +6112,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.warning(
             "[%s] Comexio presents another certificate than the pinned one (see Repairs): set up read only from the "
             "config Comexio last sent — the entities take webhook pushes and show unknown until one arrives, nothing "
-            "is written, and the plan, bus load, system and firmware checks wait until the certificate is accepted",
+            "is written, and the plan, bus load and system checks wait until the certificate is accepted",
             self.server_id,
         )
         return True
@@ -6357,61 +6351,28 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
         # Keep the firmware cache under the new name so update.* doesn't briefly show
-        # "Unknown" until the next nightly firmware check re-populates it. Persisted
-        # immediately so a restart before that nightly check doesn't reload the stale
-        # old-name key from disk.
+        # "Unknown" until the user runs the firmware check again. Persisted immediately so a
+        # restart before that doesn't reload the stale old-name key from disk.
         if old_name in self.extension_firmware:
             self.extension_firmware[new_name] = self.extension_firmware.pop(old_name)
-            await self._firmware_store.async_save(
-                {
-                    "extension_firmware": self.extension_firmware,
-                    "last_checked_fw_version": self._last_checked_fw_version,
-                }
-            )
+            await self._firmware_store.async_save({"extension_firmware": self.extension_firmware})
 
-    def async_start_firmware_update_check(self):
-        """Start the nightly firmware-check gate; returns the cancel callback.
+    async def async_force_firmware_check(self) -> bool:
+        """Run the extension firmware check (manual button only, no schedule, #378).
 
-        Fires once a day at FIRMWARE_CHECK_HOUR:FIRMWARE_CHECK_MINUTE, but the actual
-        (output-interrupting) API call only runs when api.comexio_version has changed since
-        the last successful check — see _async_firmware_check_tick.
-        """
-        return async_track_time_change(
-            self.hass, self._async_firmware_check_tick, hour=FIRMWARE_CHECK_HOUR, minute=FIRMWARE_CHECK_MINUTE, second=0
-        )
-
-    async def _async_firmware_check_tick(self, _now: datetime | None = None, force: bool = False) -> bool:
-        """Run the extension firmware check, but only if the IO-Server version moved on.
-
-        A base firmware update makes a matching extension firmware update likely, so this
-        piggybacks on api.comexio_version (already tracked for the catalog cache) instead of
-        polling the risky checkextension_fwupdate endpoint on every nightly window. `force`
-        bypasses the version gate (manual button press) — the endpoint's physical risk itself
-        is unchanged either way. Returns whether the API call actually ran.
+        Comexio warns that the checkextension_fwupdate call can briefly interrupt extension
+        outputs, and the former nightly run switched off every output of an actuator module.
+        So only the user starts it, accepting that risk. Returns whether the API call ran.
         """
         if self.os_update_hint.installing:  # the check can interrupt outputs and reads a Comexio mid-update
-            return False
-        current_version = self.api.comexio_version
-        if not force and (current_version is None or current_version == self._last_checked_fw_version):
             return False
         data = await self.api.check_extension_firmware()
         if not data:
             return False
         self.extension_firmware = {item["name"]: item for item in data if "name" in item}
-        self._last_checked_fw_version = current_version
-        await self._firmware_store.async_save(
-            {"extension_firmware": self.extension_firmware, "last_checked_fw_version": self._last_checked_fw_version}
-        )
+        await self._firmware_store.async_save({"extension_firmware": self.extension_firmware})
         async_dispatcher_send(self.hass, fw_update_signal(self.server_id))
         return True
-
-    async def async_force_firmware_check(self) -> bool:
-        """Force-run the extension firmware check outside its nightly window (manual button).
-
-        Bypasses the comexio_version gate but not the endpoint's physical risk — Comexio
-        warns it can briefly interrupt extension outputs. Returns whether the API call ran.
-        """
-        return await self._async_firmware_check_tick(force=True)
 
     def async_start_os_update_check(self):
         """Start the check for a newer Comexio OS release (os_update_hint.py); returns the cancel callback.

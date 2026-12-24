@@ -8,8 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); version
 ## [Unreleased]
 
 ### ✨ New Features
-- **Finer progress of a Comexio OS update (#374):** the update entity "Comexio OS" now moves the bar with every progress text Comexio reports, from 25 % up to 74 % (each text moves it by a smaller part of what is left; an estimate, as Comexio does not say how many steps there are). A restart shows 75 %, Comexio answering again 99 %, and the new version 100 %. The bar never goes back within one installation. Not yet verified against a real installation run.
-
+- **Finer progress of a Comexio OS update (#374):** the update entity "Comexio OS" now moves the bar with every progress text Comexio reports, from 25 % up to 74 % (each text moves it by a smaller part of what is left; an estimate, as Comexio does not say how many steps there are). A restart shows 75 %, Comexio answering again 99 %, and the new version 100 %. The bar never goes back within one installation. Comexio's progress text is shown only while its installation runs (#377). Not yet verified against a real installation run.
+### 🐛 Bug Fixes & Refactoring
+- **The extension firmware check no longer runs on its own (#378):** after a Comexio OS update the integration ran the check once at 04:00 of the next night. Comexio warns that the check can interrupt extension outputs, and on one installation it switched off all outputs of an actuator module at 04:05, so a floor heating stayed off for 17 hours. The check now runs only when you press "Check Firmware Now". The `update.*` entities keep the result of the last check until then.
+>
 ---
 
 ## [0.50.0] — 2026-12-19
