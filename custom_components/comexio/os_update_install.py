@@ -454,10 +454,11 @@ class _OsUpdateFollower:
         self._last_error = None
         self._certificate_pending = False
         self._noted_errors.clear()  # the next outage is logged again
-        self._note_info(status.info)
+        if status.running:  # a text of an idle or finished answer is no progress of this installation
+            self._note_info(status.info)
         # A version alone is not the end while the installation still runs and no restart was seen.
         done = self._reached(version) and (self._restarting or not status.running)
-        if self._restarting and (done or not status.running):
+        if self._restarting:  # Comexio answers again after an outage: reachable, whether it runs on or not
             self._coordinator.os_update_hint.show_progress(OS_UPDATE_PROGRESS_REACHABLE)
         if done:
             return END_DONE
