@@ -4,9 +4,11 @@ Comexio warns the check can interrupt extension outputs. Its nightly run after a
 outputs of an actuator module at 04:05, and a plan output driven by an unchanged marker stayed off for 17 hours.
 """
 
+import ast
 import asyncio
 from collections.abc import Callable, Coroutine
 import functools
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -14,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components import comexio as comexio_integration
-from custom_components.comexio import coordinator as coordinator_module
+from custom_components.comexio import const, coordinator as coordinator_module
 from custom_components.comexio.coordinator import ComexioCoordinator
 
 SERVER = "iosrv1"
@@ -92,3 +94,36 @@ async def test_a_store_written_with_the_former_version_gate_still_loads() -> Non
     await ComexioCoordinator.async_load_extension_firmware(coordinator)
 
     assert coordinator.extension_firmware == {"BASE": {"name": "BASE"}}
+
+
+def _calls_by_file(name: str) -> set[tuple[str, str]]:
+    """(file, enclosing function) of every call of an attribute or function called `name` in the integration."""
+    root = Path(comexio_integration.__file__).parent
+    found: set[tuple[str, str]] = set()
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(func):
+                if isinstance(node, ast.Call) and (
+                    getattr(node.func, "attr", None) == name or getattr(node.func, "id", None) == name
+                ):
+                    found.add((path.name, func.name))
+    return found
+
+
+def test_the_firmware_check_is_reached_only_from_its_button() -> None:
+    """Whatever it is called, a timer or tick that runs the check again has to pass one of these two doors."""
+    assert _calls_by_file("check_extension_firmware") == {
+        ("api.py", "check_extension_firmware"),  # ComexioAPI's wrapper of the client call
+        ("coordinator.py", "async_force_firmware_check"),
+    }
+    assert _calls_by_file("async_force_firmware_check") == {("button.py", "async_press")}
+
+
+def test_the_former_schedule_and_version_gate_are_gone() -> None:
+    assert not hasattr(const, "FIRMWARE_CHECK_HOUR")
+    assert not hasattr(const, "FIRMWARE_CHECK_MINUTE")
+    assert not hasattr(ComexioCoordinator, "async_start_firmware_update_check")
+    assert not hasattr(ComexioCoordinator, "_async_firmware_check_tick")

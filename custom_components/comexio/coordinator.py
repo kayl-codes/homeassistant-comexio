@@ -6112,7 +6112,7 @@ class ComexioCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.warning(
             "[%s] Comexio presents another certificate than the pinned one (see Repairs): set up read only from the "
             "config Comexio last sent — the entities take webhook pushes and show unknown until one arrives, nothing "
-            "is written, and the plan, bus load, system and firmware checks wait until the certificate is accepted",
+            "is written, and the plan, bus load and system checks wait until the certificate is accepted",
             self.server_id,
         )
         return True
