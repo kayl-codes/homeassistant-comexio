@@ -903,7 +903,7 @@ async def test_a_running_installation_is_adopted_without_a_start(states: Any, no
 
 
 @_sync
-async def test_an_adopted_installation_shows_25_before_its_first_text(states: Any, notification: Any) -> None:
+async def test_an_adopted_installation_shows_25_then_the_first_text_progress(states: Any, notification: Any) -> None:
     api = _Comexio((OLD, True), (NEW, False))
     api.running = True
     api.info = "Installing"
@@ -915,6 +915,7 @@ async def test_an_adopted_installation_shows_25_before_its_first_text(states: An
     api.start_os_update.assert_not_awaited()
     # The adopted installation starts at the first step like one this run started, then its text moves the bar on.
     assert _shown(states) == [OS_UPDATE_PROGRESS_STARTED, os_update_message_progress(1)]
+    notification.assert_called_once()
     assert "finished" in notification.call_args.kwargs["title"]
     _assert_released(coordinator)
 
