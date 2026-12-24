@@ -183,11 +183,11 @@ The integration only exposes the raw reading; it does not hard-code an "overload
 
 ## 🔧 Extension Firmware Updates
 
-Comexio can check every extension module on the local bus for available firmware updates — but it warns that running this check can briefly interrupt extension outputs. The integration therefore never polls it on a schedule. Instead, it piggybacks on the IO-Server software version it already tracks (`Version` diagnostic sensor): whenever that version changes, the extension firmware check runs once, at the next nightly window (04:00) — a base update makes a matching extension firmware update likely, so this catches it without any unattended risk on a normal day.
+Comexio can check every extension module on the local bus for available firmware updates — but it warns that running this check can briefly interrupt extension outputs. The integration therefore never runs it on its own: no schedule, and no run after a Comexio OS update either (an earlier version did run it once at 04:00 after a version change, and it switched off all outputs of an actuator module, #378). It runs only when you press the button below.
 
 Results show up as one `update.*` entity per extension module (in that extension's device) plus one for the IO-Server base itself, each reporting installed/available firmware version through HA's standard `update` entity (visible in the Settings → *Updates available* overview). These are read-only — Comexio's install trigger isn't wired up, so use the Comexio admin UI to actually apply an update once one is found.
 
-A configuration **"Check Firmware Now"** button forces the check on demand, bypassing the version gate (but not the underlying risk — the same brief output interruption Comexio warns about applies). Use it to test the `update.*` entities right away instead of waiting for both a version change and the nightly window.
+A configuration **"Check Firmware Now"** button runs the check on demand. The risk is the one Comexio warns about: outputs can be interrupted briefly, and an output that Comexio switched on from a plan or an automation may not come back on its own. Press it when nothing critical (heating, pumps) depends on the outputs. Until you press it, the `update.*` entities show the result of the last check, or *unknown* if there was none.
 
 ### Comexio OS updates
 
@@ -283,7 +283,7 @@ When Comexio serves HTTPS, the integration connects encrypted and pins Comexio's
 
 A certificate other than the pinned one is accepted on its own only under the rule for firmware that replaces its certificate itself (next section). Otherwise — for example after Comexio generated a new one with another issuer — what happens is:
 
-1. **Nothing more goes to Comexio** — no login, no write — until you decide. While Home Assistant runs, the entities keep their last values and Comexio's webhook pushes keep updating them; switching or setting a value fails with a note about the certificate. After a restart the integration sets up from the config Comexio last sent: the entities stay but show unknown until Comexio pushes a value, and the plan, bus load, system and firmware checks wait until the certificate is accepted. Only without such a saved config (it is written at every successful poll) does the integration not load.
+1. **Nothing more goes to Comexio** — no login, no write — until you decide. While Home Assistant runs, the entities keep their last values and Comexio's webhook pushes keep updating them; switching or setting a value fails with a note about the certificate. After a restart the integration sets up from the config Comexio last sent: the entities stay but show unknown until Comexio pushes a value, and the plan, bus load and system checks wait until the certificate is accepted. Only without such a saved config (it is written at every successful poll) does the integration not load.
 2. **A repair shows both fingerprints**, the pinned and the new one.
 3. **An urgent push** goes to the notify services set under **Function plan watchdog: push to** (iOS: critical alert, Android: alarm stream — both through Do Not Disturb). A tap opens the repairs; its **Accept certificate** button accepts the new certificate right from the notification (iOS asks to unlock the phone first). A notify service not reachable yet, for example right after a restart, is retried at the next check.
 4. **Check the fingerprint:** compare the new one with the SHA-256 value on Comexio's admin page.
@@ -556,11 +556,11 @@ Die Integration liefert bewusst nur den Rohwert; eine "überlastet"-Schwelle ode
 
 ## 🔧 Firmware-Updates der Erweiterungen
 
-Comexio kann jedes Erweiterungsmodul am lokalen Bus auf verfügbare Firmware-Updates prüfen — warnt aber, dass dieser Check kurzzeitig die Ausgänge der Module unterbrechen kann. Die Integration fragt ihn deshalb nie nach einem festen Zeitplan ab. Stattdessen wird die bereits getrackte IO-Server-Softwareversion genutzt (`Version`-Diagnose-Sensor): Ändert sich diese Version, läuft der Erweiterungs-Firmware-Check genau einmal, beim nächsten nächtlichen Zeitfenster (04:00) — ein Update des Grundbausteins macht ein passendes Firmware-Update der Erweiterungen wahrscheinlich, damit wird das ohne unbeaufsichtigtes Risiko im Normalbetrieb erfasst.
+Comexio kann jedes Erweiterungsmodul am lokalen Bus auf verfügbare Firmware-Updates prüfen — warnt aber, dass dieser Check kurzzeitig die Ausgänge der Module unterbrechen kann. Die Integration startet ihn deshalb nie von selbst: kein Zeitplan, und auch nicht nach einem Comexio-OS-Update (eine frühere Version hat ihn nach einer Versionsänderung einmal um 04:00 ausgeführt, dabei fielen alle Ausgänge eines Aktormoduls ab, #378). Er läuft nur, wenn du den Button unten drückst.
 
 Die Ergebnisse erscheinen als je eine `update.*`-Entität pro Erweiterungsmodul (im jeweiligen Erweiterungs-Device) sowie eine für den IO-Server-Grundbaustein selbst, jeweils mit installierter/verfügbarer Firmware-Version über die HA-Standard-`update`-Entität (sichtbar in *Einstellungen → Verfügbare Updates*). Diese sind reine Anzeige — der Install-Aufruf von Comexio ist nicht angebunden, ein gefundenes Update wird weiterhin über die Comexio-Admin-Oberfläche eingespielt.
 
-Ein Konfigurations-Button **„Firmware jetzt prüfen“** erzwingt die Prüfung sofort, unabhängig vom Versions-Gate (das zugrunde liegende Risiko bleibt aber bestehen — dieselbe kurze Ausgangs-Unterbrechung, vor der Comexio warnt). Damit lassen sich die `update.*`-Entitäten sofort testen, statt auf Versionswechsel und Nachtfenster zu warten.
+Ein Konfigurations-Button **„Firmware jetzt prüfen“** führt die Prüfung auf Abruf aus. Das Risiko ist das, vor dem Comexio warnt: Ausgänge können kurz unterbrochen werden, und ein Ausgang, den Comexio aus einem Plan oder einer Automation eingeschaltet hat, geht unter Umständen nicht von selbst wieder an. Drücke ihn nur, wenn nichts Kritisches (Heizung, Pumpen) an den Ausgängen hängt. Bis du ihn drückst, zeigen die `update.*`-Entitäten das Ergebnis der letzten Prüfung, oder *unbekannt*, wenn es keine gab.
 
 ### Comexio-OS-Updates
 

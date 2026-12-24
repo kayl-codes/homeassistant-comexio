@@ -6856,8 +6856,8 @@ class ComexioAPI:
         """Query the local extension bus for available firmware updates (BASE + all extensions).
 
         Comexio documents that this can briefly interrupt extension outputs while it runs, so
-        it must only be called rarely — see the coordinator's version-gated nightly check, not
-        a regular poll. Logged at warning level (not debug) since failures here are infrequent
+        it runs only on the user's request (the coordinator's async_force_firmware_check, #378),
+        never on a schedule or a poll. Logged at warning level (not debug) since failures here are infrequent
         enough to matter, unlike the fast bus-workload poll. Returns [] on failure.
         """
         try:

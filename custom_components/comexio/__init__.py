@@ -901,9 +901,7 @@ async def _async_first_refresh(entry: ConfigEntry, coordinator: ComexioCoordinat
 def _start_comexio_checks(hass: HomeAssistant, entry: ConfigEntry, coordinator: ComexioCoordinator) -> None:
     """Start the timers and tasks that read from or write to Comexio beside the full poll."""
     server_id = coordinator.server_id
-    # Extension firmware check: nightly window, version-gated (see
-    # coordinator.async_start_firmware_update_check). Cancelled automatically on unload/reload.
-    entry.async_on_unload(coordinator.async_start_firmware_update_check())
+    # No timer for the extension firmware check: it can interrupt outputs, so only its button runs it (#378).
 
     # Update entity for a newer Comexio OS release: Monday to Friday at OS_UPDATE_CHECK_HOURS and once shortly after the
     # start (see coordinator.async_start_os_update_check). Cancelled automatically on unload/reload.

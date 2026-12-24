@@ -924,13 +924,9 @@ KNX_DPT3_LIGHT_FULL_RANGE_SECONDS = 3.0
 
 DEFAULT_HOST = "192.168.1.100"
 
-# Extension firmware check: Comexio warns this call can briefly interrupt extension outputs
-# while it runs, so it must not be polled like the other data. Gated instead on a change of
-# api.comexio_version (already tracked for the catalog cache) — a base firmware update makes
-# a matching extension update likely, so the check is deferred to the next nightly window
-# and skipped entirely when the version hasn't moved since the last check.
-FIRMWARE_CHECK_HOUR = 4
-FIRMWARE_CHECK_MINUTE = 0
+# The extension firmware check (checkextension_fwupdate) has no schedule. Comexio warns that it can briefly
+# interrupt extension outputs, and its nightly run after a Comexio OS update switched off every output of an actuator
+# module (#378). It runs only when the user presses the "Check Firmware Now" button.
 
 
 def fw_update_signal(server_id: str) -> str:
@@ -942,10 +938,8 @@ def fw_update_signal(server_id: str) -> str:
 # _add_webhook_command) never returns a Web-IO command's actual Min/Max for HA's own
 # commands (confirmed live 2026-08-30) — Comexio only exposes those via each command's
 # individual edit form. Reading that form costs one HTTP GET per analog command
-# (currently ~150-400), so — like the firmware check above — this runs on its own nightly
-# schedule rather than on every poll or every manual sync. Offset by 20 minutes from
-# FIRMWARE_CHECK_HOUR/MINUTE so the two nightly jobs don't burst requests at Comexio
-# simultaneously.
+# (currently ~150-400), so this runs on its own nightly schedule rather than on every poll
+# or every manual sync.
 WEBIO_RANGE_CHECK_HOUR = 4
 WEBIO_RANGE_CHECK_MINUTE = 20
 
