@@ -1,379 +1,6 @@
-# <img src="icon.png" width="40" align="center"> Comexio Integration for Home Assistant
-
-🌍 *[🇩🇪 Auf Deutsch lesen (Read this in German)](#-deutsch)*
-
-[![GitHub release (latest by date)](https://img.shields.io/github/v/release/kayl-codes/homeassistant-comexio?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/releases)
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=plastic)](https://github.com/hacs/integration)
-[![Project Stage](https://img.shields.io/badge/project%20stage-development-yellow.svg?style=plastic)](#)
-[![GitHub all releases](https://img.shields.io/github/downloads/kayl-codes/homeassistant-comexio/total?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/releases)
-
-[![GitHub commits since latest release](https://img.shields.io/github/commits-since/kayl-codes/homeassistant-comexio/latest?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/commits/master)
-[![GitHub commit activity](https://img.shields.io/github/commit-activity/m/kayl-codes/homeassistant-comexio?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/graphs/commit-activity)
-[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/kayl-codes/homeassistant-comexio/ci.yml?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/actions)
-
-This custom integration seamlessly and locally connects **Comexio IO-Servers** to Home Assistant. It was designed to build a high-performance, real-time bridge between the Comexio logic world and Home Assistant. The focus is on blazing-fast speed (Local Push) and fully automated, intelligent interface management.
-
-## ❤️ Support
-This integration is actively maintained and updated in my spare time.
-
-If it has helped you, consider supporting ongoing development, bug fixes, compatibility updates, and future enhancements:
-
-- ❤️ GitHub Sponsors: https://github.com/sponsors/kayl-codes
-- ☕ Buy Me a Coffee: https://buymeacoffee.com/kayl74
-
-Every contribution is greatly appreciated. Thank you for your support!
-
-## ✨ Core Features
-
-- ⚡ **Real-Time Status (Local Push):** Uses Home Assistant Webhooks and dynamically generated LUA scripts in Comexio. Status changes of inputs/outputs and markers are pushed to Home Assistant without delay (no polling).
-- 🤖 **Smart Web-IO Lifecycle Management:** Automatically detects missing webhooks in Comexio and offers to create, repair, or clean them up directly via the HA dashboard.
-- 🔄 **Deep Delta-Sync:** If a name or type changes in Comexio, an intelligent comparison updates *only* the affected commands (delta), without breaking existing function plans.
-- 🛠️ **Integrated Repair Dialogs (HA Repairs):** In case of inconsistencies between HA and Comexio, the integration creates interactive repair suggestions directly in the HA dashboard.
-- 📴 **Offline Extension Handling:** When a Comexio extension module goes offline, all its entities and its sub-device are automatically removed from the HA device list. A diagnostic sensor on the hub device shows which extensions are currently offline.
-- 🧩 **Function Plan Management & Backups:** Manage Comexio function plans (Logikpläne) directly from HA — wire markers to Web-IO commands, sort plan layouts, and roll back any plan to an automatically captured backup snapshot (SharePoint-style per-plan versioning).
-- 🖼️ **Live Function Plan Preview:** An interactive SVG diagram of any function plan, rendered at Comexio Studio's own layout, with live wire colors, search, and a debug console — plus an experimental wiring health-check and a signal-flow diagram.
-- 🔐 **Read-Only & Trigger Markers:** Tag a marker `[RO]` to expose it as a read-only sensor instead of a writable switch/number — protects security-critical values from accidental overwrites, enforced both at the entity level and in the `set_value` service. Tag it `[TRIG]` (or the legacy `[TP]` alias) to get a one-shot "virtual button" entity instead; the marker resets itself via a dedicated, auto-managed `HA - TRIGGER` function plan, no manual wiring needed.
-- 🩺 **Web-IO Range Guard:** A nightly check (plus an on-demand trigger button) verifies and automatically corrects Min/Max drift for eligible analog Web-IO commands against Comexio's live config, with a summary notification of checked/fixed/failed/excluded commands.
-- 🏷️ **Stable Entity IDs:** Entity IDs are built from the technical address (`switch.iosrv1_m12`, `binary_sensor.iosrv1_iox1_ai7`), so renaming a marker or IO in Comexio only changes the display name. Existing installations can migrate via a Repair issue or the **Fix Entity IDs** button — history and statistics are kept.
-- 🔒 **Secure Authentication:** Full support for the modern RSA login method (v11) for administrative tasks as well as Basic Auth for standard API calls.
-
-## 📦 Supported Entities
-
-| Platform | Comexio Source | Features |
-| :--- | :--- | :--- |
-| `sensor` | Analog IOs (QI, TL, AI), Smart Meter readings | Automatic detection of temperature (°C), power (W), current (A), etc. via `$ioTypes`. Smart Meter (Gen1/Gen2) readings become energy (Wh, kWh; state class `total`, ready for the Energy dashboard), apparent power (VA) and reactive power (var) sensors when Comexio marks them as never written (`IntIsOutput` 0); on firmware whose IO rows lack `IntIsOutput` they stay in the **IOs without an entity** repair (#196). |
-| `binary_sensor` | Digital Inputs | Auto-detection of motion detectors, window and door contacts based on the name. |
-| `switch` | Digital Outputs (Q) & Markers | Switches physical relays (classified as outlets) and digital markers. An IO that Comexio marks as never written (`IntIsOutput` 0: Smart Meter readings, PIR, Panic) is always read-only, whatever its identifier — the Smart Meter's Q1–Q3 are reactive power, not relays. |
-| `number` | Analog Markers | Sets setpoints with automatic range checking (e.g., target temperature). |
-| `sensor` / `binary_sensor` | Read-Only Markers (`[RO]`) | Analog/digital markers tagged `[RO]` are exposed as read-only sensors instead of writable `number`/`switch` entities. |
-| `sensor` / `binary_sensor` | Quickbus devices (multitouch, motion detectors, ...) | Every IO of a Quickbus device (gestures, buttons, brightness, LED channels, ...) as a read-only entity on its own HA device (`<instance> QB - <device>`, connected via its host extension). The devices picked under **Quickbus devices managed as QB cluster plans** (options; all devices until you change it) get their Web-IO commands in the class `<name> [QB]`, wired into managed function plans `<prefix> - QB [<device id>,...]` — devices stack in a column (one blank row apart) while they fit, a plan has as many columns as the pairs-per-plan setting allows (50/100/150 → 1/2/3), audited and repaired like the IO cluster plans. A device not picked gets no Web-IO command and reports no value; with no device picked there is no `[QB]` class either. On by default (**Create entities for Quickbus devices**); read-only: the Comexio API refuses writes to Quickbus IOs — to drive a Quickbus input from HA, wire a marker to it in Comexio. |
-| `event` | Doorstation | One doorbell event per bell button `DI1`–`DI3`, on the device of the Doorstation's extension, next to the binary sensor of the button. It rings (`ring`) for every webhook push that reports the button down; a poll or HA's own write never rings. |
-| `image` | Doorstation | Two pictures per Doorstation on the device of its extension: **Last bell picture** and **Last motion picture**, the newest picture the Doorstation stored for a bell press (`DI1`–`DI3`) or for motion (`PIR1`). The state is the moment of the picture (taken from its file name, read as the local time of the Home Assistant installation), so an automation triggers on a new picture and a card shows it; no picture stored yet is an unknown state. The list of stored pictures is read when the integration starts, every 5 minutes, and about 5 seconds after a bell or motion push (read again every 10 seconds, three reads in all, while the new picture of that kind is not listed yet; the push needs the bell button or the motion sensor as an imported IO, otherwise the 5-minute read finds the picture); nothing is read while the extension is offline. A picture is read once and kept until a newer one is listed. Not yet verified against a real Doorstation: how long it takes to store a picture after the event, and whether its clock shows the local time. |
-| `media source` | Doorstation | **Doorstation pictures** in the media browser (**Media** > **Browse media**): one folder per Doorstation (`<extension> (<instance>)`), offered while the Doorstation is known and its extension is online, with its 20 newest bell and motion pictures, newest first, each with a thumbnail. Home Assistant keeps nothing: the list and every picture are read from the Doorstation when you browse. Those reads go one at a time per integration entry, in line with the camera's and the picture entities' reads (Comexio serves one request at a time), so the thumbnails of a folder load one after the other and a thumbnail can wait behind the ones ahead of it; a request that finds 40 others already waiting is refused at once ("Too many gallery reads already wait for a place"), and a folder that is not listed within 20 seconds shows an error (open it again). The thumbnail links are signed for the connection that browses and valid for one hour: whoever holds such a link can load that one picture until it expires. Not yet verified against a real Doorstation: the time limits (20 seconds for a folder, 30 seconds per thumbnail) are estimates, and so is how many pictures the Doorstation serves at a time. |
-| `camera` | Doorstation | One camera per Doorstation on the device of its extension (`<instance> EXT - <extension>`), next to its IOs. It reads the stream from the Doorstation itself (`http://<Doorstation IP>/proxy/cam/1/`, no login; the IP comes from the extension's settings on the IO-Server) and passes it on as a live picture; the still image is the first frame of that stream. While a live picture is open, still images (snapshot service, notifications) come over the IO-Server, as for a second viewer. Without a usable IP (`local`, a host name, empty) or while the Doorstation does not answer, it falls back to still images over the IO-Server (first frame of the stream there, no live picture). Known from the configuration poll: a failed read or a page without Doorstation keeps the known cameras (unavailable after 3 empty polls in a row). |
-| `sensor` / `binary_sensor` | 1-Wire sensors (temperature, humidity, ...) | Active 1-Wire sensors as read-only entities on the device `<instance> 1-Wire`, named by address and Comexio name (`OT1 Kitchen`). Values arrive by push only; which sensors are left out, see [1-Wire Sensors](#-1-wire-sensors). On by default (**Create entities for 1-Wire sensors**). |
-| `binary_sensor` (diagnostic, problem) | Integration | `1-Wire problem` (1-Wire device) — on while a 1-Wire sensor reports a read error, is not found on the bus or is missing from the 1-Wire monitor; the addresses per kind (`read_error`, `not_found`, `missing`) as state attributes. Refreshed with the configuration poll (scan interval). |
-| `switch`/`number`/`sensor`/`binary_sensor`/`cover`/`light` | KNX Objects (opt-in) | See the **[KNX Objects guide](docs/KNX.md)** — automatic unit/device-class detection, dimmer/blind (`cover`/`light`) support, and DPT-based classification. |
-| `button` | Trigger Markers (`[TRIG]` / `[TP]`) | One-shot "virtual button" entity for trigger-tagged markers; the marker resets itself via a dedicated, auto-managed `HA - TRIGGER` function plan. |
-| `button` | Key-press IOs | A writable IO output (not a Quickbus IO) that Comexio resets to 0 by itself right after a 1 is a key press, not a switch: the Multiroom-Server's `Next1`, `Prev1`, `Play1`, `Pause1`, `Toggle1`, a Touchpanel's `DisplayOn1` and a Doorstation's `Screenshot1`. Pressing writes a single 1; the reset runs inside Comexio, so no function plan wiring is needed. The button has no state. An earlier `switch` of such an IO is removed on the next start, so automations that used it must call `button.press` instead. |
-| `button` | System Functions | Manual "Smart-Sync" trigger and cancel button directly from the HA device view. **Update values** reads the live values of markers, KNX objects and IOs once, without the full poll (about 2 s); it is unavailable while it reads, and the activity log notes the end with the duration and the counts. |
-| `select` | Function Plans | Lists all Comexio function plans; used as the default target for the function-plan services. |
-| `sensor` (diagnostic) | Integration | `Offline Extensions` — shows how many extension modules are currently offline and lists their names as a state attribute. |
-| `sensor` (diagnostic) | Integration | `Backups` (Function plans device) — total number of stored plan snapshots, per-plan details as state attributes. |
-| `sensor` (diagnostic) | Integration | `Backups (deleted plans)` (Function plans device) — number of stored snapshots whose plan no longer exists in Comexio (deleted or renamed), the plans as a state attribute. |
-| `sensor` | Function Plans | One per plan (`sensor.iosrv1_fub19`, named after the plan) — run state `Running` / `Stopped`, or `Starting…` / `Stopping…` while HA itself starts or stops it. |
-| `binary_sensor` (diagnostic) | Integration | `Managed Plans Problem` (Function plans device) — on while a watched function plan does not run; the stopped plans (with `auto_start_suspended`) and the time of the watchdog's last check (`last_check`) as state attributes. See [Function plan watchdog](#function-plan-watchdog). |
-| `switch` (config) | Integration | `Plan Auto-Start (HA plans)` / `(user plans)` (Function plans device) — start a stopped watched plan again on their own. |
-| `sensor` (diagnostic) | Integration | `Bus Workload` — internal Comexio bus/CPU load in %, polled independently every 10 s. |
-| `binary_sensor` (diagnostic) | Integration | `SD Card Present` — whether the Comexio server currently reports an SD card. |
-| `sensor` (diagnostic) | Integration | `Free storage` — free space of the Comexio's internal storage in %, refreshed with the configuration poll (scan interval). |
-| `sensor` (diagnostic) | Integration | `Last boot` — when the Comexio system last started (from its uptime), polled every 5 min. |
-| `sensor` (diagnostic) | Integration | `Connection` — states `https`, `http`, `certificate_changed`, shown as `HTTPS` (encrypted, the pinned certificate), `HTTP` (Comexio serves no HTTPS: not encrypted) or `Certificate changed` (Comexio presents another certificate than the pinned one; nothing is sent until you decide in the repair). The pinned and, while the repair is open, the presented certificate's SHA-256 fingerprint as state attributes. Unavailable while the integration is not loaded — for example after a restart that met a changed certificate. See [Encrypted Connection](#-encrypted-connection-https). |
-| `sensor` (diagnostic) | Integration | `API write errors` — counts the values HA could not write to Comexio (markers, KNX objects, outputs; whichever way the write goes, `/api/` or the admin session) since HA started or the integration was reloaded; the count restarts at 0. The attribute `last_failures` names time, target and error class (for example `ComexioConnectionError (ServerDisconnectedError)`: Comexio closed the connection) of the latest three. A write over `/api/` that Comexio dropped by closing the connection within half a second is sent again up to three times, as long as HA's value of the target has not changed meanwhile and the connection settings are the same; a write that toggles, triggers or moves relatively (a trigger marker, a button, a KNX move step) is sent only once. `retries` counts those extra sends and `recovered_by_retry` the writes they saved (a saved write is no error and is not counted). |
-| `binary_sensor` (diagnostic, problem) | Integration | `Time server setting` — on while Comexio does not set its clock from a time server (disabled or no server entered); a wrong clock breaks timers and schedules in the function plans. Off only means a server is configured, not that Comexio reaches it. Refreshed with the configuration poll (scan interval). |
-| `update` (diagnostic) | Integration | `Firmware` — one per extension module plus the IO-Server base, showing installed/available firmware version. Read-only (no install action). |
-| `update` | Integration | `Comexio OS` (hub device) — the installed and the offered Comexio OS version with the release notes; installs on request, optionally after a configuration backup. See [Comexio OS updates](#comexio-os-updates). |
-| `sensor` (diagnostic) | Integration | `Last configuration backup` — time of the last configuration backup taken before a Comexio OS update; the attributes hold the path, the size and the OS version. |
-| `button` (configuration) | Integration | `Web-IO Range Check` — manually triggers the nightly analog Min/Max range guard on demand. |
-| `button` (configuration) | Integration | `Fix Entity IDs` — moves existing entities to the stable, address-based entity IDs. History and statistics move along; automations, scripts and dashboards are not rewritten. |
-| `button` (configuration, disabled by default) | Integration | `Uninstall Cleanup` — raises a Repair issue that removes what the integration created in Comexio: everything, or only the Markers / IOs / KNX / Quickbus / 1-Wire part (managed Function Plans, Web-IO devices and classes). KNX also resets the titles of the KNX bridge markers so they become free markers again; the shared `HA - TRIGGER` plan is only removed as a whole if it holds no other category's trigger pairs. Nothing is deleted until the Repair dialog is confirmed; progress and a result summary are shown as notifications. |
-
-📖 **[Supported hardware →](docs/SUPPORTED_HARDWARE.md)** — which extensions and Quickbus devices are tested, and what does not work yet.
-
-## 🚀 Installation
-
-### Option 1: Marketplace / HACS (Recommended)
-The integration is in the default catalog of the Marketplace (Home Assistant 2026.11 and newer) and of HACS (2026.10; earlier Home Assistant versions are not supported).
-
-[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kayl-codes&repository=homeassistant-comexio&category=integration)
-
-Or by hand:
-1. Go to **Settings** > **Marketplace** (on 2026.10: **HACS** > **Integrations**).
-2. Search for **Comexio** and open its page.
-3. Download it and restart Home Assistant.
-
-If you added it earlier as a custom repository, you don't have to change anything: updates keep coming in the same way.
-
-### Option 2: Manual
-1. Download this repository as a ZIP file.
-2. Copy the `comexio` folder into your `custom_components` directory of Home Assistant.
-3. Restart Home Assistant.
-
-## ⚙️ Configuration (Setup)
-
-1. In Home Assistant, go to **Settings > Devices & Services**.
-2. Click **Add Integration** in the bottom right corner and search for **Comexio**.
-3. Fill in your connection details:
-   - **Host:** IP address or hostname of your Comexio server. Pre-filled with a server found as `comexio.<domain>` that is not set up yet; a server already set up is refused.
-   - **Username / Password:** Your credentials for the web interface (Admin).
-   - **API User / Pass (Optional):** For faster API calls via Basic Auth.
-4. **Ignore lists (optional):** with marker or KNX import on, a second step asks which marker or KNX object IDs to leave out — no entity, no Web-IO command, no function plan connection. Leave the fields empty to import everything; the lists can be changed later in the options.
-5. After the setup, the integration logs into Comexio and downloads the configuration.
-
-> [!TIP]
-> **Initial Setup:** When the integration starts for the first time, it will propose to automatically create the Web-IO device class in Comexio via the Home Assistant "Repairs" menu. Confirm this to activate full webhook functionality!
-
-> [!TIP]
-> **Changing connection details later:** If your Comexio IP address or passwords change, you do **not** need to re-add the integration. Open *Settings → Devices & Services → Comexio → ⋮ → Reconfigure* and update host, username, and passwords directly. Leave password fields blank to keep the existing password.
->
-> **Admin password changed in Comexio:** If Comexio rejects the stored admin credentials of an existing entry — when the integration starts or on a poll — Home Assistant shows a *Re-authenticate Comexio* prompt under *Settings → Devices & Services*. Enter the current username and password there. Until then, the configuration poll stops and the integration does not try the rejected credentials again — only a Home Assistant restart or a reload of the entry tries them once more, and asks for reauth again if Comexio still refuses them. While you are first adding the integration, rejected credentials show an error in the setup form instead.
-
-> [!NOTE]
-> **Settings (⚙️)** — The gear icon opens non-security options: entity naming schemas, import flags, polling interval, webhook address, notifications, cover detection keywords, managed function plans (prefix, size, IO extensions, Quickbus devices), ignore lists, backup retention, and the bus-load and function plan watchdogs.
-
-📖 **[Full configuration guide with screenshots →](docs/CONFIGURATION.md)**
-
-## 🧠 Smart Lifecycle Management (How it works)
-
-The integration manages the interface to Comexio completely autonomously. The system consists of three phases:
-
-### 1️⃣ Periodic Audit (Consistency Check)
-The *Data Update Coordinator* regularly checks in the background whether the configuration in HA still matches the Web-IO commands created in Comexio 100%.
-
-### 2️⃣ Detection of Mismatches
-If you adjust the logic in Comexio, HA detects this immediately and classifies the issue:
-- ➕ **Missing:** An IO/Marker exists but doesn't have a webhook in Comexio yet.
-- ✏️ **Rename:** A name was changed in Comexio, but the webhook still has the old name.
-- 🔧 **Type Mismatch:** A type (Digital/Analog) has changed.
-- 🗑️ **Orphan:** A webhook refers to a device that has long been deleted.
-- 🌐 **IP Mismatch:** The IP of your HA server has changed.
-
-### 3️⃣ Manual Repair (Delta Sync)
-Instead of blindly overwriting everything (which might break your Comexio logic), HA creates a **Repair Issue**.
-You can then decide via click whether you want to perform a **Full Sync** or a targeted **Delta-Sync** (e.g., "Only delete orphans"). The integration pauses between write operations (`asyncio.sleep`) to avoid overloading the Comexio server.
-
-### Start in two stages
-Home Assistant does not wait for the full config poll, which takes about 20 s against a slow Comexio. The first stage logs in, loads the config Comexio last sent and reads the live values of markers, KNX objects and IOs once, so the entities appear with values (measured: Home Assistant start 21.4 s → about 6 s). The full poll follows in the background. Until it has read the config, the sync, restores and the services that work on the function plans refuse with a message, and the entities show the saved values and take webhook pushes. If the config changed since it was saved, the entry reloads once with the poll up front. Without a saved config, and after a reload the integration triggers itself (sync, restore, changed options), the full poll runs up front as before. The button **Update values** reads the live values again at any time without the full poll.
-
-## 📴 Offline Extension Handling
-
-If a Comexio extension module (e.g. an RC or UD bus device) is offline or not reachable, the integration detects this automatically during the next coordinator poll and takes the following actions:
-
-1. **Entities removed:** All sensors, switches, and binary sensors belonging to the offline extension are removed from the HA entity registry.
-2. **Sub-device removed:** The extension's sub-device is deleted from the HA device list so no stale "Unavailable" card remains.
-3. **Diagnostic sensor updated:** The `Offline Extensions` sensor on the hub device increments its count and lists the offline extension names in its `extensions` attribute.
-
-When the extension comes back online, a full HA restart or integration reload will re-create all its entities and sub-device automatically.
-
-> [!NOTE]
-> Detection works by checking the `Identifier` field returned by the Comexio API. An online extension returns a serial number (e.g. `8505-2057-2326`), while an offline one only returns its model code (e.g. `5010`) without dashes.
-
-**Renaming an extension in Comexio** is also handled automatically: the same stable serial number is used to detect the rename at the next HA restart, and the affected entities' `unique_id`s plus the device identifier/name are rewritten in place — `entity_id`s and statistics history are preserved instead of new, orphaned entities being created.
-
-## 📊 Bus Workload Monitoring
-
-The integration polls Comexio's internal bus/CPU workload (`Bus Workload` sensor, in %) and SD card presence (`SD Card Present`) independently of the main coordinator, every 10 seconds — fast enough to catch short spikes without waiting for the regular audit interval.
-
-The integration only exposes the raw reading; it does not hard-code an "overloaded" threshold or alerting logic. Use Home Assistant's own tools for that — they already handle debounce/hysteresis correctly:
-
-- **Sustained overload alert** — a `numeric_state` trigger with a `for:` duration on `sensor.comexio_<server>_bus_workload`:
-  ```yaml
-  trigger:
-    - trigger: numeric_state
-      entity_id: sensor.comexio_<server>_bus_workload
-      above: 80
-      for: "00:01:00"
-  action:
-    - action: notify.persistent_notification
-      data:
-        title: "Comexio bus overload"
-        message: "Bus workload has been above 80% for over a minute."
-  ```
-- **Value-crossing without duration** — add a `threshold` helper (*Settings → Devices & Services → Helpers → Create Helper → Threshold*) pointing at the sensor for a ready-made `binary_sensor` with built-in hysteresis.
-
-## 🔧 Extension Firmware Updates
-
-Comexio can check every extension module on the local bus for available firmware updates — but it warns that running this check can briefly interrupt extension outputs. The integration therefore never runs it on its own: no schedule, and no run after a Comexio OS update either (an earlier version did run it once at 04:00 after a version change, and it switched off all outputs of an actuator module, #378). It runs only when you press the button below.
-
-Results show up as one `update.*` entity per extension module (in that extension's device) plus one for the IO-Server base itself, each reporting installed/available firmware version through HA's standard `update` entity (visible in the Settings → *Updates available* overview). These are read-only — Comexio's install trigger isn't wired up, so use the Comexio admin UI to actually apply an update once one is found.
-
-A configuration **"Check Firmware Now"** button runs the check on demand. The risk is the one Comexio warns about: outputs can be interrupted briefly, and an output that Comexio switched on from a plan or an automation may not come back on its own. Press it when nothing critical (heating, pumps) depends on the outputs. Until you press it, the `update.*` entities show the result of the last check, or *unknown* if there was none.
-
-### Comexio OS updates
-
-The integration asks Comexio for the offered OS release on Monday to Friday at 08:00, 12:00, 16:00 and 20:00, and once five minutes after it starts. Beta releases and older versions are ignored. The result is the `update` entity **Comexio OS** on the hub device (visible in *Settings → Updates*): it shows the installed and the offered version and the release notes of Comexio's [download page](https://www.comexio.com/firmware-download/), or "No Update Infos" where they cannot be read. Until the first check has run, the offered version is unknown.
-
-The entity can also install the release; it is sent once, and only when you choose to install. Tick **Backup** in the install dialog to save Comexio's configuration first (see below). The extension modules are not updated with it. While Comexio installs, the entity shows the progress:
-
-| Progress | Meaning |
-|---|---|
-| 25 % | Comexio took the job and is installing |
-| 26–74 % | Comexio reports a new progress text: each one moves the bar on by a part of what is left (an estimate, the number of steps is not known; never beyond 74 %) |
-| 75 % | Comexio does not answer: it restarts |
-| 99 % | Comexio answers again; the version is still to be checked |
-| 100 % | Comexio answers with the new version; the entity shows it as installed and a notification says so |
-
-With **Backup** ticked, the integration first downloads Comexio's configuration and saves it as `Konfiguration_<server>_<OS version>_<date_time>.cfg` in a directory on the Home Assistant server (options *Configuration backup directory*, default `comexio_backups` in the config directory, and *Configuration backups to keep*, default 3; see the [Configuration guide](docs/CONFIGURATION.md)). If the backup fails, the update is not started. The file holds the installation's passwords and is readable only by its owner; restoring it is done in the Comexio Studio. The diagnostic sensor `Last configuration backup` shows when the last one was taken. While Comexio installs, the text it reports itself appears, where it gives one, as the attribute `installation_message` of the entity.
-
-Syncs, restores and function plan restarts wait until the update is over; the bus load watchdog does not restart Comexio meanwhile. If the new version does not show up (Comexio installs nothing for 5 minutes, 30 minutes pass, it refuses the login, or the certificate it presents stays unaccepted), a notification says so and the entity offers the release again; check the Comexio web interface before you start it a second time. A finished update usually brings a new certificate: the update then waits until the integration has accepted it (see [Firmware that replaces its certificate itself](#firmware-that-replaces-its-certificate-itself)). A restart or reload of Home Assistant during an update does not stop it: the next check that finds Comexio still installing follows it again, without starting it a second time. The same applies to an update you started in the Comexio web interface. Until a check has picked it up, syncs are not held back, so do not start one by hand meanwhile; the bus load watchdog asks Comexio before it restarts anything.
-
-## 🧩 Function Plan Management (Logikplan)
-
-The integration can manage Comexio **function plans** directly from Home Assistant. All actions are available under *Developer Tools → Actions* (or in automations) and require the admin (RSA) credentials. Active plans are stopped, edited, and re-activated automatically.
-
-| Action | What it does |
-| :--- | :--- |
-| `comexio.function_plan_connect` | Wires markers to their Web-IO commands in a plan (single IDs, lists, or `*` for all). |
-| `comexio.function_plan_sort` | Sorts all plan elements by marker/KNX ID and snaps them to exact grid positions. |
-| `comexio.function_plan_visualize` | Shows a text overview of all connections and unconnected elements. |
-| `comexio.function_plan_stop` / `..._activate` | Manual plan lifecycle control (stop / save + activate). |
-| `comexio.function_plan_restore` | Rolls a plan back to a stored backup snapshot — optionally as an independent copy instead of overwriting the source. |
-| `comexio.function_plan_list_backups` | Returns all stored snapshots as a structured service response — filterable by plan, name, backup type, slot, and age; sortable by timestamp, plan, or slot. |
-| `comexio.function_plan_delete_backups` / `..._purge_orphaned_backups` | Deletes one snapshot, all snapshots of a plan, or every stored backup — or, for purge, the snapshots of deleted plans past the retention period (kept ones excepted). |
-| `comexio.function_plan_search` | Finds which plans contain elements matching a text query (same wildcard syntax as the preview card's search bar). |
-| `comexio.function_plan_analyze` / `..._flow_diagram` | *Experimental:* flags likely wiring mistakes, and lays a plan out by signal-flow topology instead of its physical position. |
-| `comexio.marker_delete` | Permanently deletes Markers with CategoryId 1 — created via the admin API (e.g. leftover KNX bridge markers) or with the Studio plan editor's "new marker". Markers placed in a function plan are never deleted — remove them from the plan first; if any plan cannot be read, nothing is deleted. An unplaced CategoryId 1 Marker is deleted without `force`, including one made in the plan editor. CategoryId 0 Markers (factory-provisioned or from Studio's marker list) are protected regardless of ID. Protected Markers are skipped and listed as `protected` with their reason, the rest is still deleted. With `force: true`, unplaced CategoryId 0 Markers are deleted too if they have no name. Accepts a single ID, a comma-separated list, or a `from-to` range; requires `confirm: true`. |
-
-### Function plan watchdog
-
-HA's markers, IOs, KNX objects and triggers only work while the function plans the integration manages run in Comexio. Their run state is read about every 60 s (more often while the plan card is open), so a plan stopped in Comexio Studio is noticed without a webhook. When a watched plan does not run:
-
-- a **repair** offers to start it right away, and the **Managed Plans Problem** sensor turns on. The repair can also **ignore** the stop: repair and push go away while the plan stays watched (the sensor stays on), and its next stop after it has run again is reported anew. For a user plan it can also **stop watching** it;
-- the notify services set in the options (**Function plan watchdog: push to**) get a push with a **Start plan** button, which disappears again once the plan runs;
-- with **Plan Auto-Start (HA plans)** on (the default), the integration starts it again on its own. If the start is refused, or the plan stops again within 10 minutes, that counts as a failed attempt: after **2 failed attempts** (a refused start is retried at most once a minute) Auto-Start gives up on the plan — most likely the plan itself has an error — and raises a **Check function plan** repair plus an alarm push. The repair shows when the last attempt failed and when the watchdog last checked. Auto-Start resumes for that plan once it is seen running again (e.g. after you fixed it and started it from the repair or the push).
-
-User plans that should always run can be added in the options (**Function plan watchdog: also watch user plans**). They get the same repair, sensor and push; **Plan Auto-Start (user plans)** is off by default. A plan HA itself just stopped (sort, connect, restore, bus-load cascade) is not judged for 5 minutes. After Comexio was unreachable (a failed setup attempt, poll or run-state fetch, or an emergency reboot by the bus-load watchdog) the watchdog neither reports nor starts stopped plans until it answers again and for 10 minutes from the first successful read — a rebooting Comexio starts its plans itself; a plan seen running still clears its report.
-
-A picked user plan Comexio no longer has under its ID and name raises a repair and an alarm push. If its ID now holds another plan — the plan was renamed, or deleted and Comexio gave its ID to a new plan — both name that plan, and the repair offers to **watch it instead**. A plan renamed with its content unchanged (same ID, same content as its last backup) is followed on its own, watched or not: its backups continue under the new name instead of turning into orphaned backups, and a watchdog pick takes the new name — no alarm, no repair. The repair offers **take over the rename** only when that failed. A rename together with a content change is not recognised as one.
-
-For a deleted plan, repair and push offer **Restore**: it rebuilds the plan from its newest backup as a new plan and starts it, and the pick follows it to its new ID. Before that, Comexio's plan list is read afresh. If the ID meanwhile holds a plan with the deleted plan's content — most likely the plan renamed — the Restore is refused, so no copy is built beside it; take the rename over in the repair instead. If the plan list cannot be read, the Restore fails and its notification names the cause.
-
-📖 **[Function Plan Preview guide →](docs/FUNCTION_PLAN_PREVIEW.md)** — live SVG diagram, dashboard card, search, and debug box.
-
-### 🗂️ Automatic Backups & Restore
-
-Function plans are backed up automatically — no configuration needed:
-
-- **Auto backups:** on every poll, but only when a plan's content changed — the **3 newest per plan**. **Change backups:** right before the integration modifies a plan — the **10 newest per plan**.
-- Snapshots live in HA's `.storage` folder, so regular Home Assistant backups include them.
-- **Restore** (`function_plan_restore`) brings back structure, positions and canvas settings, or rebuilds a deleted plan as a new one.
-- **Deleted plans:** their backups are never deleted automatically. Once the **Orphaned backup retention** has passed, a repair asks whether to **keep** or **delete** them.
-
-📖 **[Backup guide →](docs/BACKUPS.md)** — backup types, viewing and restoring a snapshot, backups of deleted plans.
-
-### 🧱 Managed Cluster Plans
-
-For large installations, marker/Web-IO pairs can be distributed across auto-managed plans named like `HA - Marker [1-100]`. The plan name prefix and the maximum number of marker pairs per plan are configurable in the integration options. Managed plans are labelled with a comment element inside Comexio so they are easy to recognise.
-
-The same applies to IOs and Quickbus devices: each extension picked under **Extensions managed as IO cluster plans** gets a column in a plan `HA - IO [<ext>,...]`, and the devices picked under **Quickbus devices managed as QB cluster plans** stack in the columns of a plan `HA - QB [<device id>,...]`. The pairs-per-plan setting gives the column count (50 / 100 / 150 → 1 / 2 / 3). KNX objects get plans of their own (`HA - KNX [...]`, always 50 pairs), and so do 1-Wire sensors (`HA - 1Wire [1-100]`, by Comexio config id like the markers). Marker and KNX object IDs listed in the options' ignore lists get no entity and no wiring, see [CONFIGURATION.md](docs/CONFIGURATION.md#3-settings).
-
-## 🔗 1-Wire Sensors
-
-The sensors of Comexio's 1-Wire bus (temperature, humidity, air pressure, brightness, ...) become read-only entities on the device `<instance> 1-Wire` — a digital sensor as `binary_sensor`, every other one as `sensor`. The entity is named after the address and Comexio's name (`OT1 vTS1`); its id (`sensor.iosrv1_onewire_ot1`) carries only the address, so renaming a sensor in Comexio keeps the entity and its name follows with the next configuration poll. The prefix `OT` gives a temperature in °C, `OH` a humidity in %; every other prefix (`OP`, `OILL`, `OVDD`, ...) shows the bare number. Opt out via **Create entities for 1-Wire sensors** in the integration options (on by default); the **Uninstall Cleanup** button offers *1-Wire only*.
-
-![1-Wire device in Home Assistant](docs/assets/ui/onewire_device_de.png)
-
-- **Push only:** values are never polled. The sync creates a Web-IO class `<name> [1Wire]` with one command per sensor and wires it into managed plans `HA - 1Wire [1-100]` (the sensor ids give the range, like the marker plans); Comexio pushes each change to HA. After a restart an entity shows its last value until the next push.
-- **First values:** a new sensor gets its entity after the next sync, and its value only once Comexio pushes it, which needs the Web-IO sync and one **restart of the Comexio server**, like every changed command. Until then the state is *unknown*.
-- **Status with the configuration poll:** the 1-Wire monitor's status (read error, not found) is read with the configuration poll (scan interval). A sensor with a problem becomes unavailable, and the diagnostic `1-Wire problem` sensor lists it (`read_error`, `not_found`, `missing`). In the screenshot `OIB10` cannot be read.
-- **Audit and repair** work like for the markers: a missing, renamed or extra 1-Wire command shows up in the sync status and is fixed by the sync.
-- **Not shown:** a sensor whose type Comexio reports as neither digital nor analog, and a sensor whose Id another one already has (a function plan element names its sensor by the Id alone), get no Web-IO command and no entity. The log names them with a warning.
-
-## 🔌 KNX Objects
-
-Comexio's KNX/EIB gateway objects ("K-Elements") can be imported as HA entities like Markers and IOs — opt in via **Create entities for KNX objects** in the integration options (off by default). Digital objects are automatically classified by their KNX datapoint type, with a Repair-issue-driven flow for genuinely ambiguous DPTs.
-
-📖 **[KNX Objects guide →](docs/KNX.md)** — naming, automatic unit/device-class detection, dimmer & blind (`cover`/`light`) support, DPT classification, the classification Repair flow, and known limitations.
-
-## 🔒 Encrypted Connection (HTTPS)
-
-When Comexio serves HTTPS, the integration connects encrypted and pins Comexio's certificate: at setup, and for existing entries at their next start. Comexio signs its certificate itself, so instead of a certificate authority the integration remembers its SHA-256 fingerprint (trust on first use) and announces the switch in a notification. The fingerprint is the SHA-256 value Comexio's admin page lists under its certificate hashes. Without HTTPS the connection stays on plain HTTP — unencrypted, including the admin login — and every start tries the switch again. *Reconfigure* shows which of the two is in use, and the pinned fingerprint.
-
-### When the certificate changes
-
-A certificate other than the pinned one is accepted on its own only under the rule for firmware that replaces its certificate itself (next section). Otherwise — for example after Comexio generated a new one with another issuer — what happens is:
-
-1. **Nothing more goes to Comexio** — no login, no write — until you decide. While Home Assistant runs, the entities keep their last values and Comexio's webhook pushes keep updating them; switching or setting a value fails with a note about the certificate. After a restart the integration sets up from the config Comexio last sent: the entities stay but show unknown until Comexio pushes a value, and the plan, bus load and system checks wait until the certificate is accepted. Only without such a saved config (it is written at every successful poll) does the integration not load.
-2. **A repair shows both fingerprints**, the pinned and the new one.
-3. **An urgent push** goes to the notify services set under **Function plan watchdog: push to** (iOS: critical alert, Android: alarm stream — both through Do Not Disturb). A tap opens the repairs; its **Accept certificate** button accepts the new certificate right from the notification (iOS asks to unlock the phone first). A notify service not reachable yet, for example right after a restart, is retried at the next check.
-4. **Check the fingerprint:** compare the new one with the SHA-256 value on Comexio's admin page.
-5. **Confirm** — in the repair or with the button. The integration reads the certificate again, pins it only if it is the one you were shown and connects again, without a restart. The push disappears from the phone, as it does when the pinned certificate comes back on its own.
-
-Should Comexio present yet another certificate meanwhile, nothing is pinned and that one gets a repair and push of its own. Should Comexio not answer when you tap the button, the push comes back so you can try again.
-
-### Firmware that replaces its certificate itself
-
-Comexio firmware up to 11.1.5 replaces its certificate on its own, again and again (#294). The integration then takes the new certificate over without asking when all of this holds:
-
-- **Same issuer:** the new certificate names the same issuer and the same authority key identifier as the pinned one. The integration reads both from the pinned certificate by itself, at the first start that reaches Comexio with it — nothing to enter.
-- **Known firmware:** the firmware Comexio last reported (from the last poll, kept across restarts) is at most 11.1.5. Unknown or newer firmware: you decide, as above.
-- **Settled:** the new certificate is read again after a minute and has to be the same; one that keeps changing goes to you.
-- **Not yet in your hands:** no certificate repair is open, and the rule has not turned this certificate down before.
-
-It is then pinned as the repair would pin it, and you learn it from a notification and, on the notify services set under **Function plan watchdog: push to**, an urgent push (no button: nothing left to decide), both with the old and new fingerprint and the issuer. Compare the new fingerprint with Comexio's admin page anyway; if it differs, reconfigure the entry. If any condition fails, everything runs as described above.
-
-Removing the entry takes the notification off again, and the push too, from the Companion apps it went to since the last start of Home Assistant and, while the entry still has a pinned certificate, from the Companion apps set under **Function plan watchdog: push to**. A notify group, a Companion app no longer registered and a push from before a restart of an entry without a pinned certificate get no removal; that push stays until you swipe it away.
-
-### Why it works this way
-
-- **A pin instead of a certificate authority:** Comexio signs its certificate itself, so no authority vouches for it. The pinned fingerprint is the only proof that Home Assistant talks to your Comexio and not to a device that took over its address.
-- **Accepted automatically only under the issuer rule:** a device answering in Comexio's place presents another certificate too. Accepting it without asking would hand it the admin login the integration sends next. So the integration goes quiet and asks — an interruption, but no leaked credentials. The issuer rule narrows that, it does not lift it: issuer and key identifier are part of the certificate and can be copied into a forged one. It only spares you the question for the certificate changes this firmware is known to make.
-- **No check by serial number or hardware, and no fresh firmware read:** reading them needs a login, which would already hand the admin credentials to whoever answers. The rule uses the firmware version read earlier, over the pinned connection.
-- **Only the certificate you were shown:** the button and the repair read the certificate again and pin it only if it matches the one you checked; an older push cannot pin a certificate that came up later.
-- **Only an administrator:** the button counts only when the companion app belongs to a Home Assistant administrator, as the repair needs an administrator too.
-- **Nothing secret in the push:** the fingerprints are hashes of a public certificate.
-
-*Reconfigure* asks before it touches the pin: when the host of an encrypted entry answers no HTTPS, it asks whether to switch to unencrypted HTTP; when a new host presents another certificate, it shows the pinned and the presented fingerprint and asks whether to trust it. Apart from the TLS handshake that reads the certificate, nothing — not even the login test — is sent before you confirm.
-
-The diagnostic `Connection` sensor (`sensor.<server>_connection`) shows the state — `https`, `http` or `certificate_changed` — so an automation can watch it. It follows the repair while the integration is loaded, also after a restart that met a changed certificate, and shows `certificate_changed` too while the integration checks a changed certificate before taking it over on its own (Home Assistant sends nothing to Comexio during that check either); only when such a restart finds no saved config does the integration not load, so the sensor is `unavailable` and the repair alone tells why. A trigger `from: https` catches both:
-
-```yaml
-triggers:
-  - trigger: state
-    entity_id: sensor.iosrv1_connection
-    from: https
-actions:
-  - action: notify.persistent_notification
-    data:
-      title: "Comexio connection"
-      message: "The connection to Comexio is no longer HTTPS with the pinned certificate: {{ states('sensor.iosrv1_connection') }}"
-```
-
-Its attributes name the pinned fingerprint and `pinned_at`, when it was pinned (empty for a certificate pinned before this was recorded); `presented_fingerprint` appears only while the repair is open or such a check runs. HA's own "last changed" cannot tell when the pin was made: it restarts with every restart.
-
-The diagnostic `Certificate valid until` sensor (`sensor.<server>_certificate_expiry`, only on an encrypted entry) shows when the pinned certificate expires; the attribute `valid_from` says when it started. It reads the certificate from a bare TLS handshake — no request, no credentials — at startup and once a day, and takes the dates only from the pinned certificate: another certificate is the repair's business and changes nothing here. A failed read keeps the last date, across restarts as well; `unknown` means not read yet or a certificate without readable dates, never one that does not expire. An automation can warn ahead of time, for example 30 days before:
-
-```yaml
-triggers:
-  - trigger: template
-    value_template: "{{ states('sensor.iosrv1_certificate_expiry') | as_datetime(None) is not none and states('sensor.iosrv1_certificate_expiry') | as_datetime < now() + timedelta(days=30) }}"
-actions:
-  - action: notify.persistent_notification
-    data:
-      title: "Comexio certificate"
-      message: "Comexio's certificate expires on {{ states('sensor.iosrv1_certificate_expiry') | as_datetime | as_local }}"
-```
-
-## 🔐 Webhook Security
-
-Comexio pushes live values to Home Assistant through webhooks, and that endpoint takes no login. Every Web-IO command therefore pushes to a **webhook ID of its own**, derived from a secret that stays in Home Assistant, and a request is only accepted if its ID and its content belong together. The commands are rewritten automatically at night; **afterwards the Comexio server has to be restarted once** (a notification tells you when). Nothing is lost in the meantime: the old and the new IDs work side by side until the switch-over is verified.
-
-📖 **[Webhook security guide →](docs/WEBHOOK_SECURITY.md)** — why this was necessary, how the switch-over runs and why the restart matters.
-
-## 🐛 Troubleshooting
-
-- **Notification "Comexio: restart needed":** All Web-IO commands now have their own webhook ID, but Comexio only sends a changed command after a restart. Restart the Comexio server; the old ID is switched off at the next nightly run after that. See the [Webhook security guide](docs/WEBHOOK_SECURITY.md).
-
-- **"Web-IO device is blocked (in use)":** You are trying to do a *Full Sync*, but the Web-IO device is already connected in a function plan in Comexio. The integration detects this and falls back automatically and safely to the *Delta-Sync* to patch only individual commands.
-- **No updates in HA (Webhooks don't arrive):** Make sure that the IP address stored in Comexio matches HA. If the HA IP has changed, you will be offered the "Update IP" option in the repair menu. To push over HTTPS (e.g. to a reverse proxy), pick *External HA URL* or *Custom address* under **Webhook address** in the settings, see [CONFIGURATION.md](docs/CONFIGURATION.md#3-settings).
-- **Extension entities don't reappear after coming back online:** Reload the integration via *Settings → Devices & Services → Comexio → ⋮ → Reload*. The coordinator will re-detect the extension as online and restore all its entities.
-- **KNX analog values above ~1,000,000 get rounded/corrupted:** See the [KNX Objects guide](docs/KNX.md#9-known-limitations) — this is a Comexio firmware bug, not an integration issue.
-- **"Entity IDs not following the Comexio scheme" after updating:** Entities created before v0.11.0 keep their old, name-based entity IDs. The Repair issue (or the **Fix Entity IDs** button) renames them to the stable scheme; history and statistics move along. Automations, scripts and dashboards are **not** rewritten — the Repair issue shows how many automations/scripts still use the old IDs, so update those afterwards. You can also ignore the issue and keep the old IDs.
-- **Updating from a KNX pre-release (v0.10.0-rc1 … rc3):** Those versions built the KNX Function Plans, Web-IO device/class and bridge markers in a layout the final release no longer uses. After the update, a one-time **Clean up KNX pre-release leftovers** Repair issue appears (with "KNX only" preselected) if such leftovers exist — confirm it, then run a sync to rebuild the KNX part cleanly. Marker and IO plans are not touched.
-
-## 🤝 Contributing
-Pull Requests are highly welcome! If you find bugs or have feature requests, please create an issue in the GitHub repository.
-
-## 📄 License
-This project is licensed under the MIT License.
-
----
-
-# 🇩🇪 Deutsch
-
-🌍 *[🇬🇧 Read this in English](#comexio-integration-for-home-assistant)*
-
 # <img src="icon.png" width="40" align="center"> Comexio Integration für Home Assistant
+
+🌍 *[🇬🇧 Read this in English](#-english)*
 
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/kayl-codes/homeassistant-comexio?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/releases)
 [![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=plastic)](https://github.com/hacs/integration)
@@ -445,13 +72,15 @@ Jede Unterstützung wird sehr geschätzt. Danke!
 | `sensor` (Diagnose) | Integration | `API-Schreibfehler` — zählt die Werte, die HA seit dem Start von HA oder dem Neuladen der Integration nicht an Comexio schreiben konnte (Marker, KNX-Objekte, Ausgänge; gleich auf welchem Weg, `/api/` oder Admin-Sitzung); der Zähler beginnt danach wieder bei 0. Das Attribut `last_failures` nennt Zeitpunkt, Ziel und Fehlerklasse (etwa `ComexioConnectionError (ServerDisconnectedError)`: Comexio hat die Verbindung geschlossen) der letzten drei. Einen Schreibbefehl über `/api/`, den Comexio binnen einer halben Sekunde durch Schließen der Verbindung verworfen hat, sendet HA bis zu dreimal erneut, solange sich HAs Wert des Ziels inzwischen nicht geändert hat und die Verbindungseinstellungen gleich geblieben sind; ein Schreibbefehl, der umschaltet, auslöst oder relativ bewegt (Trigger-Marker, Taster, KNX-Bewegungsschritt), wird nur einmal gesendet. `retries` zählt diese zusätzlichen Sendungen, `recovered_by_retry` die dadurch geretteten Schreibbefehle (ein geretteter Schreibbefehl ist kein Fehler und wird nicht gezählt). |
 | `binary_sensor` (Diagnose, Problem) | Integration | `Zeitserver-Setting` — an, solange Comexio seine Uhr nicht von einem Zeitserver stellt (deaktiviert oder kein Server eingetragen); eine falsche Uhr bringt Zeitglieder und Zeitpläne in den Logikplänen durcheinander. Aus heißt nur, dass ein Server eingetragen ist, nicht dass Comexio ihn erreicht. Wird mit der Konfigurationsabfrage (Abfrageintervall) aktualisiert. |
 | `update` (Diagnose) | Integration | `Firmware` — je eine pro Erweiterungsmodul plus für den IO-Server-Grundbaustein, zeigt installierte/verfügbare Firmware-Version. Reine Anzeige (kein Install-Button). |
-| `update` | Integration | `Comexio OS` (Hub-Gerät) — installierte und angebotene Comexio-OS-Version mit den Release Notes; installiert auf Wunsch, optional nach einem Konfigurations-Backup. Siehe [Comexio-OS-Updates](#comexio-os-updates-1). |
+| `update` | Integration | `Comexio OS` (Hub-Gerät) — installierte und angebotene Comexio-OS-Version mit den Release Notes; installiert auf Wunsch, optional nach einem Konfigurations-Backup. Siehe [Comexio-OS-Updates](#comexio-os-updates). |
 | `sensor` (Diagnose) | Integration | `Letztes Konfigurations-Backup` — Zeitpunkt des letzten Konfigurations-Backups vor einem Comexio-OS-Update; die Attribute nennen Pfad, Größe und OS-Version. |
 | `button` (Konfiguration) | Integration | `Web-IO Range Check` — löst die nächtliche Analog-Min/Max-Bereichsprüfung manuell auf Abruf aus. |
 | `button` (Konfiguration) | Integration | `Entity-IDs korrigieren` — stellt bestehende Entitäten auf die stabilen, adressbasierten Entity-IDs um. Verlauf und Statistiken ziehen mit um; Automationen, Skripte und Dashboards werden nicht umgeschrieben. |
 | `button` (Konfiguration, standardmäßig deaktiviert) | Integration | `Deinstallations-Bereinigung` — legt ein Reparatur-Issue an, das entfernt, was die Integration in Comexio angelegt hat: alles oder nur den Merker-/IO-/KNX-/Quickbus-/1-Wire-Teil (verwaltete Logikpläne, Web-IO-Geräte und -Klassen). KNX setzt zusätzlich die Titel der KNX-Brücken-Merker zurück, sodass sie wieder frei sind; der gemeinsame `HA - TRIGGER`-Plan wird nur komplett entfernt, wenn er keine Trigger-Paare einer anderen Kategorie enthält. Gelöscht wird erst nach Bestätigung im Reparatur-Dialog; Fortschritt und Zusammenfassung erscheinen als Benachrichtigungen. |
 
 📖 **[Unterstützte Hardware →](docs/SUPPORTED_HARDWARE.md#-deutsch)** — welche Erweiterungen und Quickbus-Geräte getestet sind und was noch nicht funktioniert.
+
+<!-- ha-marketplace:exclude-start -->
 
 ## 🚀 Installation
 
@@ -471,6 +100,8 @@ Hast du sie früher als benutzerdefiniertes Repository hinzugefügt, musst du ni
 1. Lade dir das Repository als ZIP herunter.
 2. Kopiere den Ordner `comexio` in dein `custom_components` Verzeichnis von Home Assistant.
 3. Starte Home Assistant neu.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚙️ Konfiguration (Setup)
 
@@ -739,3 +370,380 @@ Pull Requests sind herzlich willkommen! Wenn du Fehler findest oder Feature-Wün
 
 ## 📄 Lizenz
 Dieses Projekt steht unter der MIT-Lizenz.
+
+---
+
+# 🇬🇧 English
+
+🌍 *[🇩🇪 Read this in German](#-comexio-integration-für-home-assistant)*
+
+# <img src="icon.png" width="40" align="center"> Comexio Integration for Home Assistant
+
+[![GitHub release (latest by date)](https://img.shields.io/github/v/release/kayl-codes/homeassistant-comexio?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/releases)
+[![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=plastic)](https://github.com/hacs/integration)
+[![Project Stage](https://img.shields.io/badge/project%20stage-development-yellow.svg?style=plastic)](#)
+[![GitHub all releases](https://img.shields.io/github/downloads/kayl-codes/homeassistant-comexio/total?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/releases)
+
+[![GitHub commits since latest release](https://img.shields.io/github/commits-since/kayl-codes/homeassistant-comexio/latest?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/commits/master)
+[![GitHub commit activity](https://img.shields.io/github/commit-activity/m/kayl-codes/homeassistant-comexio?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/graphs/commit-activity)
+[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/kayl-codes/homeassistant-comexio/ci.yml?style=plastic)](https://github.com/kayl-codes/homeassistant-comexio/actions)
+
+This custom integration seamlessly and locally connects **Comexio IO-Servers** to Home Assistant. It was designed to build a high-performance, real-time bridge between the Comexio logic world and Home Assistant. The focus is on blazing-fast speed (Local Push) and fully automated, intelligent interface management.
+
+## ❤️ Support
+This integration is actively maintained and updated in my spare time.
+
+If it has helped you, consider supporting ongoing development, bug fixes, compatibility updates, and future enhancements:
+
+- ❤️ GitHub Sponsors: https://github.com/sponsors/kayl-codes
+- ☕ Buy Me a Coffee: https://buymeacoffee.com/kayl74
+
+Every contribution is greatly appreciated. Thank you for your support!
+
+## ✨ Core Features
+
+- ⚡ **Real-Time Status (Local Push):** Uses Home Assistant Webhooks and dynamically generated LUA scripts in Comexio. Status changes of inputs/outputs and markers are pushed to Home Assistant without delay (no polling).
+- 🤖 **Smart Web-IO Lifecycle Management:** Automatically detects missing webhooks in Comexio and offers to create, repair, or clean them up directly via the HA dashboard.
+- 🔄 **Deep Delta-Sync:** If a name or type changes in Comexio, an intelligent comparison updates *only* the affected commands (delta), without breaking existing function plans.
+- 🛠️ **Integrated Repair Dialogs (HA Repairs):** In case of inconsistencies between HA and Comexio, the integration creates interactive repair suggestions directly in the HA dashboard.
+- 📴 **Offline Extension Handling:** When a Comexio extension module goes offline, all its entities and its sub-device are automatically removed from the HA device list. A diagnostic sensor on the hub device shows which extensions are currently offline.
+- 🧩 **Function Plan Management & Backups:** Manage Comexio function plans directly from HA — wire markers to Web-IO commands, sort plan layouts, and roll back any plan to an automatically captured backup snapshot (SharePoint-style per-plan versioning).
+- 🖼️ **Live Function Plan Preview:** An interactive SVG diagram of any function plan, rendered at Comexio Studio's own layout, with live wire colors, search, and a debug console — plus an experimental wiring health-check and a signal-flow diagram.
+- 🔐 **Read-Only & Trigger Markers:** Tag a marker `[RO]` to expose it as a read-only sensor instead of a writable switch/number — protects security-critical values from accidental overwrites, enforced both at the entity level and in the `set_value` service. Tag it `[TRIG]` (or the legacy `[TP]` alias) to get a one-shot "virtual button" entity instead; the marker resets itself via a dedicated, auto-managed `HA - TRIGGER` function plan, no manual wiring needed.
+- 🩺 **Web-IO Range Guard:** A nightly check (plus an on-demand trigger button) verifies and automatically corrects Min/Max drift for eligible analog Web-IO commands against Comexio's live config, with a summary notification of checked/fixed/failed/excluded commands.
+- 🏷️ **Stable Entity IDs:** Entity IDs are built from the technical address (`switch.iosrv1_m12`, `binary_sensor.iosrv1_iox1_ai7`), so renaming a marker or IO in Comexio only changes the display name. Existing installations can migrate via a Repair issue or the **Fix Entity IDs** button — history and statistics are kept.
+- 🔒 **Secure Authentication:** Full support for the modern RSA login method (v11) for administrative tasks as well as Basic Auth for standard API calls.
+
+## 📦 Supported Entities
+
+| Platform | Comexio Source | Features |
+| :--- | :--- | :--- |
+| `sensor` | Analog IOs (QI, TL, AI), Smart Meter readings | Automatic detection of temperature (°C), power (W), current (A), etc. via `$ioTypes`. Smart Meter (Gen1/Gen2) readings become energy (Wh, kWh; state class `total`, ready for the Energy dashboard), apparent power (VA) and reactive power (var) sensors when Comexio marks them as never written (`IntIsOutput` 0); on firmware whose IO rows lack `IntIsOutput` they stay in the **IOs without an entity** repair (#196). |
+| `binary_sensor` | Digital Inputs | Auto-detection of motion detectors, window and door contacts based on the name. |
+| `switch` | Digital Outputs (Q) & Markers | Switches physical relays (classified as outlets) and digital markers. An IO that Comexio marks as never written (`IntIsOutput` 0: Smart Meter readings, PIR, Panic) is always read-only, whatever its identifier — the Smart Meter's Q1–Q3 are reactive power, not relays. |
+| `number` | Analog Markers | Sets setpoints with automatic range checking (e.g., target temperature). |
+| `sensor` / `binary_sensor` | Read-Only Markers (`[RO]`) | Analog/digital markers tagged `[RO]` are exposed as read-only sensors instead of writable `number`/`switch` entities. |
+| `sensor` / `binary_sensor` | Quickbus devices (multitouch, motion detectors, ...) | Every IO of a Quickbus device (gestures, buttons, brightness, LED channels, ...) as a read-only entity on its own HA device (`<instance> QB - <device>`, connected via its host extension). The devices picked under **Quickbus devices managed as QB cluster plans** (options; all devices until you change it) get their Web-IO commands in the class `<name> [QB]`, wired into managed function plans `<prefix> - QB [<device id>,...]` — devices stack in a column (one blank row apart) while they fit, a plan has as many columns as the pairs-per-plan setting allows (50/100/150 → 1/2/3), audited and repaired like the IO cluster plans. A device not picked gets no Web-IO command and reports no value; with no device picked there is no `[QB]` class either. On by default (**Create entities for Quickbus devices**); read-only: the Comexio API refuses writes to Quickbus IOs — to drive a Quickbus input from HA, wire a marker to it in Comexio. |
+| `event` | Doorstation | One doorbell event per bell button `DI1`–`DI3`, on the device of the Doorstation's extension, next to the binary sensor of the button. It rings (`ring`) for every webhook push that reports the button down; a poll or HA's own write never rings. |
+| `image` | Doorstation | Two pictures per Doorstation on the device of its extension: **Last bell picture** and **Last motion picture**, the newest picture the Doorstation stored for a bell press (`DI1`–`DI3`) or for motion (`PIR1`). The state is the moment of the picture (taken from its file name, read as the local time of the Home Assistant installation), so an automation triggers on a new picture and a card shows it; no picture stored yet is an unknown state. The list of stored pictures is read when the integration starts, every 5 minutes, and about 5 seconds after a bell or motion push (read again every 10 seconds, three reads in all, while the new picture of that kind is not listed yet; the push needs the bell button or the motion sensor as an imported IO, otherwise the 5-minute read finds the picture); nothing is read while the extension is offline. A picture is read once and kept until a newer one is listed. Not yet verified against a real Doorstation: how long it takes to store a picture after the event, and whether its clock shows the local time. |
+| `media source` | Doorstation | **Doorstation pictures** in the media browser (**Media** > **Browse media**): one folder per Doorstation (`<extension> (<instance>)`), offered while the Doorstation is known and its extension is online, with its 20 newest bell and motion pictures, newest first, each with a thumbnail. Home Assistant keeps nothing: the list and every picture are read from the Doorstation when you browse. Those reads go one at a time per integration entry, in line with the camera's and the picture entities' reads (Comexio serves one request at a time), so the thumbnails of a folder load one after the other and a thumbnail can wait behind the ones ahead of it; a request that finds 40 others already waiting is refused at once ("Too many gallery reads already wait for a place"), and a folder that is not listed within 20 seconds shows an error (open it again). The thumbnail links are signed for the connection that browses and valid for one hour: whoever holds such a link can load that one picture until it expires. Not yet verified against a real Doorstation: the time limits (20 seconds for a folder, 30 seconds per thumbnail) are estimates, and so is how many pictures the Doorstation serves at a time. |
+| `camera` | Doorstation | One camera per Doorstation on the device of its extension (`<instance> EXT - <extension>`), next to its IOs. It reads the stream from the Doorstation itself (`http://<Doorstation IP>/proxy/cam/1/`, no login; the IP comes from the extension's settings on the IO-Server) and passes it on as a live picture; the still image is the first frame of that stream. While a live picture is open, still images (snapshot service, notifications) come over the IO-Server, as for a second viewer. Without a usable IP (`local`, a host name, empty) or while the Doorstation does not answer, it falls back to still images over the IO-Server (first frame of the stream there, no live picture). Known from the configuration poll: a failed read or a page without Doorstation keeps the known cameras (unavailable after 3 empty polls in a row). |
+| `sensor` / `binary_sensor` | 1-Wire sensors (temperature, humidity, ...) | Active 1-Wire sensors as read-only entities on the device `<instance> 1-Wire`, named by address and Comexio name (`OT1 Kitchen`). Values arrive by push only; which sensors are left out, see [1-Wire Sensors](#-1-wire-sensors). On by default (**Create entities for 1-Wire sensors**). |
+| `binary_sensor` (diagnostic, problem) | Integration | `1-Wire problem` (1-Wire device) — on while a 1-Wire sensor reports a read error, is not found on the bus or is missing from the 1-Wire monitor; the addresses per kind (`read_error`, `not_found`, `missing`) as state attributes. Refreshed with the configuration poll (scan interval). |
+| `switch`/`number`/`sensor`/`binary_sensor`/`cover`/`light` | KNX Objects (opt-in) | See the **[KNX Objects guide](docs/KNX.md)** — automatic unit/device-class detection, dimmer/blind (`cover`/`light`) support, and DPT-based classification. |
+| `button` | Trigger Markers (`[TRIG]` / `[TP]`) | One-shot "virtual button" entity for trigger-tagged markers; the marker resets itself via a dedicated, auto-managed `HA - TRIGGER` function plan. |
+| `button` | Key-press IOs | A writable IO output (not a Quickbus IO) that Comexio resets to 0 by itself right after a 1 is a key press, not a switch: the Multiroom-Server's `Next1`, `Prev1`, `Play1`, `Pause1`, `Toggle1`, a Touchpanel's `DisplayOn1` and a Doorstation's `Screenshot1`. Pressing writes a single 1; the reset runs inside Comexio, so no function plan wiring is needed. The button has no state. An earlier `switch` of such an IO is removed on the next start, so automations that used it must call `button.press` instead. |
+| `button` | System Functions | Manual "Smart-Sync" trigger and cancel button directly from the HA device view. **Update values** reads the live values of markers, KNX objects and IOs once, without the full poll (about 2 s); it is unavailable while it reads, and the activity log notes the end with the duration and the counts. |
+| `select` | Function Plans | Lists all Comexio function plans; used as the default target for the function-plan services. |
+| `sensor` (diagnostic) | Integration | `Offline Extensions` — shows how many extension modules are currently offline and lists their names as a state attribute. |
+| `sensor` (diagnostic) | Integration | `Backups` (Function plans device) — total number of stored plan snapshots, per-plan details as state attributes. |
+| `sensor` (diagnostic) | Integration | `Backups (deleted plans)` (Function plans device) — number of stored snapshots whose plan no longer exists in Comexio (deleted or renamed), the plans as a state attribute. |
+| `sensor` | Function Plans | One per plan (`sensor.iosrv1_fub19`, named after the plan) — run state `Running` / `Stopped`, or `Starting…` / `Stopping…` while HA itself starts or stops it. |
+| `binary_sensor` (diagnostic) | Integration | `Managed Plans Problem` (Function plans device) — on while a watched function plan does not run; the stopped plans (with `auto_start_suspended`) and the time of the watchdog's last check (`last_check`) as state attributes. See [Function plan watchdog](#function-plan-watchdog). |
+| `switch` (config) | Integration | `Plan Auto-Start (HA plans)` / `(user plans)` (Function plans device) — start a stopped watched plan again on their own. |
+| `sensor` (diagnostic) | Integration | `Bus Workload` — internal Comexio bus/CPU load in %, polled independently every 10 s. |
+| `binary_sensor` (diagnostic) | Integration | `SD Card Present` — whether the Comexio server currently reports an SD card. |
+| `sensor` (diagnostic) | Integration | `Free storage` — free space of the Comexio's internal storage in %, refreshed with the configuration poll (scan interval). |
+| `sensor` (diagnostic) | Integration | `Last boot` — when the Comexio system last started (from its uptime), polled every 5 min. |
+| `sensor` (diagnostic) | Integration | `Connection` — states `https`, `http`, `certificate_changed`, shown as `HTTPS` (encrypted, the pinned certificate), `HTTP` (Comexio serves no HTTPS: not encrypted) or `Certificate changed` (Comexio presents another certificate than the pinned one; nothing is sent until you decide in the repair). The pinned and, while the repair is open, the presented certificate's SHA-256 fingerprint as state attributes. Unavailable while the integration is not loaded — for example after a restart that met a changed certificate. See [Encrypted Connection](#-encrypted-connection-https). |
+| `sensor` (diagnostic) | Integration | `API write errors` — counts the values HA could not write to Comexio (markers, KNX objects, outputs; whichever way the write goes, `/api/` or the admin session) since HA started or the integration was reloaded; the count restarts at 0. The attribute `last_failures` names time, target and error class (for example `ComexioConnectionError (ServerDisconnectedError)`: Comexio closed the connection) of the latest three. A write over `/api/` that Comexio dropped by closing the connection within half a second is sent again up to three times, as long as HA's value of the target has not changed meanwhile and the connection settings are the same; a write that toggles, triggers or moves relatively (a trigger marker, a button, a KNX move step) is sent only once. `retries` counts those extra sends and `recovered_by_retry` the writes they saved (a saved write is no error and is not counted). |
+| `binary_sensor` (diagnostic, problem) | Integration | `Time server setting` — on while Comexio does not set its clock from a time server (disabled or no server entered); a wrong clock breaks timers and schedules in the function plans. Off only means a server is configured, not that Comexio reaches it. Refreshed with the configuration poll (scan interval). |
+| `update` (diagnostic) | Integration | `Firmware` — one per extension module plus the IO-Server base, showing installed/available firmware version. Read-only (no install action). |
+| `update` | Integration | `Comexio OS` (hub device) — the installed and the offered Comexio OS version with the release notes; installs on request, optionally after a configuration backup. See [Comexio OS updates](#comexio-os-updates-1). |
+| `sensor` (diagnostic) | Integration | `Last configuration backup` — time of the last configuration backup taken before a Comexio OS update; the attributes hold the path, the size and the OS version. |
+| `button` (configuration) | Integration | `Web-IO Range Check` — manually triggers the nightly analog Min/Max range guard on demand. |
+| `button` (configuration) | Integration | `Fix Entity IDs` — moves existing entities to the stable, address-based entity IDs. History and statistics move along; automations, scripts and dashboards are not rewritten. |
+| `button` (configuration, disabled by default) | Integration | `Uninstall Cleanup` — raises a Repair issue that removes what the integration created in Comexio: everything, or only the Markers / IOs / KNX / Quickbus / 1-Wire part (managed Function Plans, Web-IO devices and classes). KNX also resets the titles of the KNX bridge markers so they become free markers again; the shared `HA - TRIGGER` plan is only removed as a whole if it holds no other category's trigger pairs. Nothing is deleted until the Repair dialog is confirmed; progress and a result summary are shown as notifications. |
+
+📖 **[Supported hardware →](docs/SUPPORTED_HARDWARE.md)** — which extensions and Quickbus devices are tested, and what does not work yet.
+
+<!-- ha-marketplace:exclude-start -->
+
+## 🚀 Installation
+
+### Option 1: Marketplace / HACS (Recommended)
+The integration is in the default catalog of the Marketplace (Home Assistant 2026.11 and newer) and of HACS (2026.10; earlier Home Assistant versions are not supported).
+
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kayl-codes&repository=homeassistant-comexio&category=integration)
+
+Or by hand:
+1. Go to **Settings** > **Marketplace** (on 2026.10: **HACS** > **Integrations**).
+2. Search for **Comexio** and open its page.
+3. Download it and restart Home Assistant.
+
+If you added it earlier as a custom repository, you don't have to change anything: updates keep coming in the same way.
+
+### Option 2: Manual
+1. Download this repository as a ZIP file.
+2. Copy the `comexio` folder into your `custom_components` directory of Home Assistant.
+3. Restart Home Assistant.
+
+<!-- ha-marketplace:exclude-end -->
+
+## ⚙️ Configuration (Setup)
+
+1. In Home Assistant, go to **Settings > Devices & Services**.
+2. Click **Add Integration** in the bottom right corner and search for **Comexio**.
+3. Fill in your connection details:
+   - **Host:** IP address or hostname of your Comexio server. Pre-filled with a server found as `comexio.<domain>` that is not set up yet; a server already set up is refused.
+   - **Username / Password:** Your credentials for the web interface (Admin).
+   - **API User / Pass (Optional):** For faster API calls via Basic Auth.
+4. **Ignore lists (optional):** with marker or KNX import on, a second step asks which marker or KNX object IDs to leave out — no entity, no Web-IO command, no function plan connection. Leave the fields empty to import everything; the lists can be changed later in the options.
+5. After the setup, the integration logs into Comexio and downloads the configuration.
+
+> [!TIP]
+> **Initial Setup:** When the integration starts for the first time, it will propose to automatically create the Web-IO device class in Comexio via the Home Assistant "Repairs" menu. Confirm this to activate full webhook functionality!
+
+> [!TIP]
+> **Changing connection details later:** If your Comexio IP address or passwords change, you do **not** need to re-add the integration. Open *Settings → Devices & Services → Comexio → ⋮ → Reconfigure* and update host, username, and passwords directly. Leave password fields blank to keep the existing password.
+>
+> **Admin password changed in Comexio:** If Comexio rejects the stored admin credentials of an existing entry — when the integration starts or on a poll — Home Assistant shows a *Re-authenticate Comexio* prompt under *Settings → Devices & Services*. Enter the current username and password there. Until then, the configuration poll stops and the integration does not try the rejected credentials again — only a Home Assistant restart or a reload of the entry tries them once more, and asks for reauth again if Comexio still refuses them. While you are first adding the integration, rejected credentials show an error in the setup form instead.
+
+> [!NOTE]
+> **Settings (⚙️)** — The gear icon opens non-security options: entity naming schemas, import flags, polling interval, webhook address, notifications, cover detection keywords, managed function plans (prefix, size, IO extensions, Quickbus devices), ignore lists, backup retention, and the bus-load and function plan watchdogs.
+
+📖 **[Full configuration guide with screenshots →](docs/CONFIGURATION.md)**
+
+## 🧠 Smart Lifecycle Management (How it works)
+
+The integration manages the interface to Comexio completely autonomously. The system consists of three phases:
+
+### 1️⃣ Periodic Audit (Consistency Check)
+The *Data Update Coordinator* regularly checks in the background whether the configuration in HA still matches the Web-IO commands created in Comexio 100%.
+
+### 2️⃣ Detection of Mismatches
+If you adjust the logic in Comexio, HA detects this immediately and classifies the issue:
+- ➕ **Missing:** An IO/Marker exists but doesn't have a webhook in Comexio yet.
+- ✏️ **Rename:** A name was changed in Comexio, but the webhook still has the old name.
+- 🔧 **Type Mismatch:** A type (Digital/Analog) has changed.
+- 🗑️ **Orphan:** A webhook refers to a device that has long been deleted.
+- 🌐 **IP Mismatch:** The IP of your HA server has changed.
+
+### 3️⃣ Manual Repair (Delta Sync)
+Instead of blindly overwriting everything (which might break your Comexio logic), HA creates a **Repair Issue**.
+You can then decide via click whether you want to perform a **Full Sync** or a targeted **Delta-Sync** (e.g., "Only delete orphans"). The integration pauses between write operations (`asyncio.sleep`) to avoid overloading the Comexio server.
+
+### Start in two stages
+Home Assistant does not wait for the full config poll, which takes about 20 s against a slow Comexio. The first stage logs in, loads the config Comexio last sent and reads the live values of markers, KNX objects and IOs once, so the entities appear with values (measured: Home Assistant start 21.4 s → about 6 s). The full poll follows in the background. Until it has read the config, the sync, restores and the services that work on the function plans refuse with a message, and the entities show the saved values and take webhook pushes. If the config changed since it was saved, the entry reloads once with the poll up front. Without a saved config, and after a reload the integration triggers itself (sync, restore, changed options), the full poll runs up front as before. The button **Update values** reads the live values again at any time without the full poll.
+
+## 📴 Offline Extension Handling
+
+If a Comexio extension module (e.g. an RC or UD bus device) is offline or not reachable, the integration detects this automatically during the next coordinator poll and takes the following actions:
+
+1. **Entities removed:** All sensors, switches, and binary sensors belonging to the offline extension are removed from the HA entity registry.
+2. **Sub-device removed:** The extension's sub-device is deleted from the HA device list so no stale "Unavailable" card remains.
+3. **Diagnostic sensor updated:** The `Offline Extensions` sensor on the hub device increments its count and lists the offline extension names in its `extensions` attribute.
+
+When the extension comes back online, a full HA restart or integration reload will re-create all its entities and sub-device automatically.
+
+> [!NOTE]
+> Detection works by checking the `Identifier` field returned by the Comexio API. An online extension returns a serial number (e.g. `8505-2057-2326`), while an offline one only returns its model code (e.g. `5010`) without dashes.
+
+**Renaming an extension in Comexio** is also handled automatically: the same stable serial number is used to detect the rename at the next HA restart, and the affected entities' `unique_id`s plus the device identifier/name are rewritten in place — `entity_id`s and statistics history are preserved instead of new, orphaned entities being created.
+
+## 📊 Bus Workload Monitoring
+
+The integration polls Comexio's internal bus/CPU workload (`Bus Workload` sensor, in %) and SD card presence (`SD Card Present`) independently of the main coordinator, every 10 seconds — fast enough to catch short spikes without waiting for the regular audit interval.
+
+The integration only exposes the raw reading; it does not hard-code an "overloaded" threshold or alerting logic. Use Home Assistant's own tools for that — they already handle debounce/hysteresis correctly:
+
+- **Sustained overload alert** — a `numeric_state` trigger with a `for:` duration on `sensor.comexio_<server>_bus_workload`:
+  ```yaml
+  trigger:
+    - trigger: numeric_state
+      entity_id: sensor.comexio_<server>_bus_workload
+      above: 80
+      for: "00:01:00"
+  action:
+    - action: notify.persistent_notification
+      data:
+        title: "Comexio bus overload"
+        message: "Bus workload has been above 80% for over a minute."
+  ```
+- **Value-crossing without duration** — add a `threshold` helper (*Settings → Devices & Services → Helpers → Create Helper → Threshold*) pointing at the sensor for a ready-made `binary_sensor` with built-in hysteresis.
+
+## 🔧 Extension Firmware Updates
+
+Comexio can check every extension module on the local bus for available firmware updates — but it warns that running this check can briefly interrupt extension outputs. The integration therefore never runs it on its own: no schedule, and no run after a Comexio OS update either (an earlier version did run it once at 04:00 after a version change, and it switched off all outputs of an actuator module, #378). It runs only when you press the button below.
+
+Results show up as one `update.*` entity per extension module (in that extension's device) plus one for the IO-Server base itself, each reporting installed/available firmware version through HA's standard `update` entity (visible in the Settings → *Updates available* overview). These are read-only — Comexio's install trigger isn't wired up, so use the Comexio admin UI to actually apply an update once one is found.
+
+A configuration **"Check Firmware Now"** button runs the check on demand. The risk is the one Comexio warns about: outputs can be interrupted briefly, and an output that Comexio switched on from a plan or an automation may not come back on its own. Press it when nothing critical (heating, pumps) depends on the outputs. Until you press it, the `update.*` entities show the result of the last check, or *unknown* if there was none.
+
+### Comexio OS updates
+
+The integration asks Comexio for the offered OS release on Monday to Friday at 08:00, 12:00, 16:00 and 20:00, and once five minutes after it starts. Beta releases and older versions are ignored. The result is the `update` entity **Comexio OS** on the hub device (visible in *Settings → Updates*): it shows the installed and the offered version and the release notes of Comexio's [download page](https://www.comexio.com/firmware-download/), or "No Update Infos" where they cannot be read. Until the first check has run, the offered version is unknown.
+
+The entity can also install the release; it is sent once, and only when you choose to install. Tick **Backup** in the install dialog to save Comexio's configuration first (see below). The extension modules are not updated with it. While Comexio installs, the entity shows the progress:
+
+| Progress | Meaning |
+|---|---|
+| 25 % | Comexio took the job and is installing |
+| 26–74 % | Comexio reports a new progress text: each one moves the bar on by a part of what is left (an estimate, the number of steps is not known; never beyond 74 %) |
+| 75 % | Comexio does not answer: it restarts |
+| 99 % | Comexio answers again; the version is still to be checked |
+| 100 % | Comexio answers with the new version; the entity shows it as installed and a notification says so |
+
+With **Backup** ticked, the integration first downloads Comexio's configuration and saves it as `Konfiguration_<server>_<OS version>_<date_time>.cfg` in a directory on the Home Assistant server (options *Configuration backup directory*, default `comexio_backups` in the config directory, and *Configuration backups to keep*, default 3; see the [Configuration guide](docs/CONFIGURATION.md)). If the backup fails, the update is not started. The file holds the installation's passwords and is readable only by its owner; restoring it is done in the Comexio Studio. The diagnostic sensor `Last configuration backup` shows when the last one was taken. While Comexio installs, the text it reports itself appears, where it gives one, as the attribute `installation_message` of the entity.
+
+Syncs, restores and function plan restarts wait until the update is over; the bus load watchdog does not restart Comexio meanwhile. If the new version does not show up (Comexio installs nothing for 5 minutes, 30 minutes pass, it refuses the login, or the certificate it presents stays unaccepted), a notification says so and the entity offers the release again; check the Comexio web interface before you start it a second time. A finished update usually brings a new certificate: the update then waits until the integration has accepted it (see [Firmware that replaces its certificate itself](#firmware-that-replaces-its-certificate-itself)). A restart or reload of Home Assistant during an update does not stop it: the next check that finds Comexio still installing follows it again, without starting it a second time. The same applies to an update you started in the Comexio web interface. Until a check has picked it up, syncs are not held back, so do not start one by hand meanwhile; the bus load watchdog asks Comexio before it restarts anything.
+
+## 🧩 Function Plan Management
+
+The integration can manage Comexio **function plans** directly from Home Assistant. All actions are available under *Developer Tools → Actions* (or in automations) and require the admin (RSA) credentials. Active plans are stopped, edited, and re-activated automatically.
+
+| Action | What it does |
+| :--- | :--- |
+| `comexio.function_plan_connect` | Wires markers to their Web-IO commands in a plan (single IDs, lists, or `*` for all). |
+| `comexio.function_plan_sort` | Sorts all plan elements by marker/KNX ID and snaps them to exact grid positions. |
+| `comexio.function_plan_visualize` | Shows a text overview of all connections and unconnected elements. |
+| `comexio.function_plan_stop` / `..._activate` | Manual plan lifecycle control (stop / save + activate). |
+| `comexio.function_plan_restore` | Rolls a plan back to a stored backup snapshot — optionally as an independent copy instead of overwriting the source. |
+| `comexio.function_plan_list_backups` | Returns all stored snapshots as a structured service response — filterable by plan, name, backup type, slot, and age; sortable by timestamp, plan, or slot. |
+| `comexio.function_plan_delete_backups` / `..._purge_orphaned_backups` | Deletes one snapshot, all snapshots of a plan, or every stored backup — or, for purge, the snapshots of deleted plans past the retention period (kept ones excepted). |
+| `comexio.function_plan_search` | Finds which plans contain elements matching a text query (same wildcard syntax as the preview card's search bar). |
+| `comexio.function_plan_analyze` / `..._flow_diagram` | *Experimental:* flags likely wiring mistakes, and lays a plan out by signal-flow topology instead of its physical position. |
+| `comexio.marker_delete` | Permanently deletes Markers with CategoryId 1 — created via the admin API (e.g. leftover KNX bridge markers) or with the Studio plan editor's "new marker". Markers placed in a function plan are never deleted — remove them from the plan first; if any plan cannot be read, nothing is deleted. An unplaced CategoryId 1 Marker is deleted without `force`, including one made in the plan editor. CategoryId 0 Markers (factory-provisioned or from Studio's marker list) are protected regardless of ID. Protected Markers are skipped and listed as `protected` with their reason, the rest is still deleted. With `force: true`, unplaced CategoryId 0 Markers are deleted too if they have no name. Accepts a single ID, a comma-separated list, or a `from-to` range; requires `confirm: true`. |
+
+### Function plan watchdog
+
+HA's markers, IOs, KNX objects and triggers only work while the function plans the integration manages run in Comexio. Their run state is read about every 60 s (more often while the plan card is open), so a plan stopped in Comexio Studio is noticed without a webhook. When a watched plan does not run:
+
+- a **repair** offers to start it right away, and the **Managed Plans Problem** sensor turns on. The repair can also **ignore** the stop: repair and push go away while the plan stays watched (the sensor stays on), and its next stop after it has run again is reported anew. For a user plan it can also **stop watching** it;
+- the notify services set in the options (**Function plan watchdog: push to**) get a push with a **Start plan** button, which disappears again once the plan runs;
+- with **Plan Auto-Start (HA plans)** on (the default), the integration starts it again on its own. If the start is refused, or the plan stops again within 10 minutes, that counts as a failed attempt: after **2 failed attempts** (a refused start is retried at most once a minute) Auto-Start gives up on the plan — most likely the plan itself has an error — and raises a **Check function plan** repair plus an alarm push. The repair shows when the last attempt failed and when the watchdog last checked. Auto-Start resumes for that plan once it is seen running again (e.g. after you fixed it and started it from the repair or the push).
+
+User plans that should always run can be added in the options (**Function plan watchdog: also watch user plans**). They get the same repair, sensor and push; **Plan Auto-Start (user plans)** is off by default. A plan HA itself just stopped (sort, connect, restore, bus-load cascade) is not judged for 5 minutes. After Comexio was unreachable (a failed setup attempt, poll or run-state fetch, or an emergency reboot by the bus-load watchdog) the watchdog neither reports nor starts stopped plans until it answers again and for 10 minutes from the first successful read — a rebooting Comexio starts its plans itself; a plan seen running still clears its report.
+
+A picked user plan Comexio no longer has under its ID and name raises a repair and an alarm push. If its ID now holds another plan — the plan was renamed, or deleted and Comexio gave its ID to a new plan — both name that plan, and the repair offers to **watch it instead**. A plan renamed with its content unchanged (same ID, same content as its last backup) is followed on its own, watched or not: its backups continue under the new name instead of turning into orphaned backups, and a watchdog pick takes the new name — no alarm, no repair. The repair offers **take over the rename** only when that failed. A rename together with a content change is not recognised as one.
+
+For a deleted plan, repair and push offer **Restore**: it rebuilds the plan from its newest backup as a new plan and starts it, and the pick follows it to its new ID. Before that, Comexio's plan list is read afresh. If the ID meanwhile holds a plan with the deleted plan's content — most likely the plan renamed — the Restore is refused, so no copy is built beside it; take the rename over in the repair instead. If the plan list cannot be read, the Restore fails and its notification names the cause.
+
+📖 **[Function Plan Preview guide →](docs/FUNCTION_PLAN_PREVIEW.md)** — live SVG diagram, dashboard card, search, and debug box.
+
+### 🗂️ Automatic Backups & Restore
+
+Function plans are backed up automatically — no configuration needed:
+
+- **Auto backups:** on every poll, but only when a plan's content changed — the **3 newest per plan**. **Change backups:** right before the integration modifies a plan — the **10 newest per plan**.
+- Snapshots live in HA's `.storage` folder, so regular Home Assistant backups include them.
+- **Restore** (`function_plan_restore`) brings back structure, positions and canvas settings, or rebuilds a deleted plan as a new one.
+- **Deleted plans:** their backups are never deleted automatically. Once the **Orphaned backup retention** has passed, a repair asks whether to **keep** or **delete** them.
+
+📖 **[Backup guide →](docs/BACKUPS.md)** — backup types, viewing and restoring a snapshot, backups of deleted plans.
+
+### 🧱 Managed Cluster Plans
+
+For large installations, marker/Web-IO pairs can be distributed across auto-managed plans named like `HA - Marker [1-100]`. The plan name prefix and the maximum number of marker pairs per plan are configurable in the integration options. Managed plans are labelled with a comment element inside Comexio so they are easy to recognise.
+
+The same applies to IOs and Quickbus devices: each extension picked under **Extensions managed as IO cluster plans** gets a column in a plan `HA - IO [<ext>,...]`, and the devices picked under **Quickbus devices managed as QB cluster plans** stack in the columns of a plan `HA - QB [<device id>,...]`. The pairs-per-plan setting gives the column count (50 / 100 / 150 → 1 / 2 / 3). KNX objects get plans of their own (`HA - KNX [...]`, always 50 pairs), and so do 1-Wire sensors (`HA - 1Wire [1-100]`, by Comexio config id like the markers). Marker and KNX object IDs listed in the options' ignore lists get no entity and no wiring, see [CONFIGURATION.md](docs/CONFIGURATION.md#3-settings).
+
+## 🔗 1-Wire Sensors
+
+The sensors of Comexio's 1-Wire bus (temperature, humidity, air pressure, brightness, ...) become read-only entities on the device `<instance> 1-Wire` — a digital sensor as `binary_sensor`, every other one as `sensor`. The entity is named after the address and Comexio's name (`OT1 vTS1`); its id (`sensor.iosrv1_onewire_ot1`) carries only the address, so renaming a sensor in Comexio keeps the entity and its name follows with the next configuration poll. The prefix `OT` gives a temperature in °C, `OH` a humidity in %; every other prefix (`OP`, `OILL`, `OVDD`, ...) shows the bare number. Opt out via **Create entities for 1-Wire sensors** in the integration options (on by default); the **Uninstall Cleanup** button offers *1-Wire only*.
+
+![1-Wire device in Home Assistant](docs/assets/ui/onewire_device_de.png)
+
+- **Push only:** values are never polled. The sync creates a Web-IO class `<name> [1Wire]` with one command per sensor and wires it into managed plans `HA - 1Wire [1-100]` (the sensor ids give the range, like the marker plans); Comexio pushes each change to HA. After a restart an entity shows its last value until the next push.
+- **First values:** a new sensor gets its entity after the next sync, and its value only once Comexio pushes it, which needs the Web-IO sync and one **restart of the Comexio server**, like every changed command. Until then the state is *unknown*.
+- **Status with the configuration poll:** the 1-Wire monitor's status (read error, not found) is read with the configuration poll (scan interval). A sensor with a problem becomes unavailable, and the diagnostic `1-Wire problem` sensor lists it (`read_error`, `not_found`, `missing`). In the screenshot `OIB10` cannot be read.
+- **Audit and repair** work like for the markers: a missing, renamed or extra 1-Wire command shows up in the sync status and is fixed by the sync.
+- **Not shown:** a sensor whose type Comexio reports as neither digital nor analog, and a sensor whose Id another one already has (a function plan element names its sensor by the Id alone), get no Web-IO command and no entity. The log names them with a warning.
+
+## 🔌 KNX Objects
+
+Comexio's KNX/EIB gateway objects ("K-Elements") can be imported as HA entities like Markers and IOs — opt in via **Create entities for KNX objects** in the integration options (off by default). Digital objects are automatically classified by their KNX datapoint type, with a Repair-issue-driven flow for genuinely ambiguous DPTs.
+
+📖 **[KNX Objects guide →](docs/KNX.md)** — naming, automatic unit/device-class detection, dimmer & blind (`cover`/`light`) support, DPT classification, the classification Repair flow, and known limitations.
+
+## 🔒 Encrypted Connection (HTTPS)
+
+When Comexio serves HTTPS, the integration connects encrypted and pins Comexio's certificate: at setup, and for existing entries at their next start. Comexio signs its certificate itself, so instead of a certificate authority the integration remembers its SHA-256 fingerprint (trust on first use) and announces the switch in a notification. The fingerprint is the SHA-256 value Comexio's admin page lists under its certificate hashes. Without HTTPS the connection stays on plain HTTP — unencrypted, including the admin login — and every start tries the switch again. *Reconfigure* shows which of the two is in use, and the pinned fingerprint.
+
+### When the certificate changes
+
+A certificate other than the pinned one is accepted on its own only under the rule for firmware that replaces its certificate itself (next section). Otherwise — for example after Comexio generated a new one with another issuer — what happens is:
+
+1. **Nothing more goes to Comexio** — no login, no write — until you decide. While Home Assistant runs, the entities keep their last values and Comexio's webhook pushes keep updating them; switching or setting a value fails with a note about the certificate. After a restart the integration sets up from the config Comexio last sent: the entities stay but show unknown until Comexio pushes a value, and the plan, bus load and system checks wait until the certificate is accepted. Only without such a saved config (it is written at every successful poll) does the integration not load.
+2. **A repair shows both fingerprints**, the pinned and the new one.
+3. **An urgent push** goes to the notify services set under **Function plan watchdog: push to** (iOS: critical alert, Android: alarm stream — both through Do Not Disturb). A tap opens the repairs; its **Accept certificate** button accepts the new certificate right from the notification (iOS asks to unlock the phone first). A notify service not reachable yet, for example right after a restart, is retried at the next check.
+4. **Check the fingerprint:** compare the new one with the SHA-256 value on Comexio's admin page.
+5. **Confirm** — in the repair or with the button. The integration reads the certificate again, pins it only if it is the one you were shown and connects again, without a restart. The push disappears from the phone, as it does when the pinned certificate comes back on its own.
+
+Should Comexio present yet another certificate meanwhile, nothing is pinned and that one gets a repair and push of its own. Should Comexio not answer when you tap the button, the push comes back so you can try again.
+
+### Firmware that replaces its certificate itself
+
+Comexio firmware up to 11.1.5 replaces its certificate on its own, again and again (#294). The integration then takes the new certificate over without asking when all of this holds:
+
+- **Same issuer:** the new certificate names the same issuer and the same authority key identifier as the pinned one. The integration reads both from the pinned certificate by itself, at the first start that reaches Comexio with it — nothing to enter.
+- **Known firmware:** the firmware Comexio last reported (from the last poll, kept across restarts) is at most 11.1.5. Unknown or newer firmware: you decide, as above.
+- **Settled:** the new certificate is read again after a minute and has to be the same; one that keeps changing goes to you.
+- **Not yet in your hands:** no certificate repair is open, and the rule has not turned this certificate down before.
+
+It is then pinned as the repair would pin it, and you learn it from a notification and, on the notify services set under **Function plan watchdog: push to**, an urgent push (no button: nothing left to decide), both with the old and new fingerprint and the issuer. Compare the new fingerprint with Comexio's admin page anyway; if it differs, reconfigure the entry. If any condition fails, everything runs as described above.
+
+Removing the entry takes the notification off again, and the push too, from the Companion apps it went to since the last start of Home Assistant and, while the entry still has a pinned certificate, from the Companion apps set under **Function plan watchdog: push to**. A notify group, a Companion app no longer registered and a push from before a restart of an entry without a pinned certificate get no removal; that push stays until you swipe it away.
+
+### Why it works this way
+
+- **A pin instead of a certificate authority:** Comexio signs its certificate itself, so no authority vouches for it. The pinned fingerprint is the only proof that Home Assistant talks to your Comexio and not to a device that took over its address.
+- **Accepted automatically only under the issuer rule:** a device answering in Comexio's place presents another certificate too. Accepting it without asking would hand it the admin login the integration sends next. So the integration goes quiet and asks — an interruption, but no leaked credentials. The issuer rule narrows that, it does not lift it: issuer and key identifier are part of the certificate and can be copied into a forged one. It only spares you the question for the certificate changes this firmware is known to make.
+- **No check by serial number or hardware, and no fresh firmware read:** reading them needs a login, which would already hand the admin credentials to whoever answers. The rule uses the firmware version read earlier, over the pinned connection.
+- **Only the certificate you were shown:** the button and the repair read the certificate again and pin it only if it matches the one you checked; an older push cannot pin a certificate that came up later.
+- **Only an administrator:** the button counts only when the companion app belongs to a Home Assistant administrator, as the repair needs an administrator too.
+- **Nothing secret in the push:** the fingerprints are hashes of a public certificate.
+
+*Reconfigure* asks before it touches the pin: when the host of an encrypted entry answers no HTTPS, it asks whether to switch to unencrypted HTTP; when a new host presents another certificate, it shows the pinned and the presented fingerprint and asks whether to trust it. Apart from the TLS handshake that reads the certificate, nothing — not even the login test — is sent before you confirm.
+
+The diagnostic `Connection` sensor (`sensor.<server>_connection`) shows the state — `https`, `http` or `certificate_changed` — so an automation can watch it. It follows the repair while the integration is loaded, also after a restart that met a changed certificate, and shows `certificate_changed` too while the integration checks a changed certificate before taking it over on its own (Home Assistant sends nothing to Comexio during that check either); only when such a restart finds no saved config does the integration not load, so the sensor is `unavailable` and the repair alone tells why. A trigger `from: https` catches both:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.iosrv1_connection
+    from: https
+actions:
+  - action: notify.persistent_notification
+    data:
+      title: "Comexio connection"
+      message: "The connection to Comexio is no longer HTTPS with the pinned certificate: {{ states('sensor.iosrv1_connection') }}"
+```
+
+Its attributes name the pinned fingerprint and `pinned_at`, when it was pinned (empty for a certificate pinned before this was recorded); `presented_fingerprint` appears only while the repair is open or such a check runs. HA's own "last changed" cannot tell when the pin was made: it restarts with every restart.
+
+The diagnostic `Certificate valid until` sensor (`sensor.<server>_certificate_expiry`, only on an encrypted entry) shows when the pinned certificate expires; the attribute `valid_from` says when it started. It reads the certificate from a bare TLS handshake — no request, no credentials — at startup and once a day, and takes the dates only from the pinned certificate: another certificate is the repair's business and changes nothing here. A failed read keeps the last date, across restarts as well; `unknown` means not read yet or a certificate without readable dates, never one that does not expire. An automation can warn ahead of time, for example 30 days before:
+
+```yaml
+triggers:
+  - trigger: template
+    value_template: "{{ states('sensor.iosrv1_certificate_expiry') | as_datetime(None) is not none and states('sensor.iosrv1_certificate_expiry') | as_datetime < now() + timedelta(days=30) }}"
+actions:
+  - action: notify.persistent_notification
+    data:
+      title: "Comexio certificate"
+      message: "Comexio's certificate expires on {{ states('sensor.iosrv1_certificate_expiry') | as_datetime | as_local }}"
+```
+
+## 🔐 Webhook Security
+
+Comexio pushes live values to Home Assistant through webhooks, and that endpoint takes no login. Every Web-IO command therefore pushes to a **webhook ID of its own**, derived from a secret that stays in Home Assistant, and a request is only accepted if its ID and its content belong together. The commands are rewritten automatically at night; **afterwards the Comexio server has to be restarted once** (a notification tells you when). Nothing is lost in the meantime: the old and the new IDs work side by side until the switch-over is verified.
+
+📖 **[Webhook security guide →](docs/WEBHOOK_SECURITY.md)** — why this was necessary, how the switch-over runs and why the restart matters.
+
+## 🐛 Troubleshooting
+
+- **Notification "Comexio: restart needed":** All Web-IO commands now have their own webhook ID, but Comexio only sends a changed command after a restart. Restart the Comexio server; the old ID is switched off at the next nightly run after that. See the [Webhook security guide](docs/WEBHOOK_SECURITY.md).
+
+- **"Web-IO device is blocked (in use)":** You are trying to do a *Full Sync*, but the Web-IO device is already connected in a function plan in Comexio. The integration detects this and falls back automatically and safely to the *Delta-Sync* to patch only individual commands.
+- **No updates in HA (Webhooks don't arrive):** Make sure that the IP address stored in Comexio matches HA. If the HA IP has changed, you will be offered the "Update IP" option in the repair menu. To push over HTTPS (e.g. to a reverse proxy), pick *External HA URL* or *Custom address* under **Webhook address** in the settings, see [CONFIGURATION.md](docs/CONFIGURATION.md#3-settings).
+- **Extension entities don't reappear after coming back online:** Reload the integration via *Settings → Devices & Services → Comexio → ⋮ → Reload*. The coordinator will re-detect the extension as online and restore all its entities.
+- **KNX analog values above ~1,000,000 get rounded/corrupted:** See the [KNX Objects guide](docs/KNX.md#9-known-limitations) — this is a Comexio firmware bug, not an integration issue.
+- **"Entity IDs not following the Comexio scheme" after updating:** Entities created before v0.11.0 keep their old, name-based entity IDs. The Repair issue (or the **Fix Entity IDs** button) renames them to the stable scheme; history and statistics move along. Automations, scripts and dashboards are **not** rewritten — the Repair issue shows how many automations/scripts still use the old IDs, so update those afterwards. You can also ignore the issue and keep the old IDs.
+- **Updating from a KNX pre-release (v0.10.0-rc1 … rc3):** Those versions built the KNX Function Plans, Web-IO device/class and bridge markers in a layout the final release no longer uses. After the update, a one-time **Clean up KNX pre-release leftovers** Repair issue appears (with "KNX only" preselected) if such leftovers exist — confirm it, then run a sync to rebuild the KNX part cleanly. Marker and IO plans are not touched.
+
+## 🤝 Contributing
+Pull Requests are highly welcome! If you find bugs or have feature requests, please create an issue in the GitHub repository.
+
+## 📄 License
+This project is licensed under the MIT License.

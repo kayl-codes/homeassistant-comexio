@@ -2,7 +2,7 @@
 
 🌍 *[🇩🇪 Auf Deutsch lesen (Read this in German)](#-deutsch)*
 
-This guide covers the **Function Plan Preview** — an interactive, live-updating diagram of a Comexio function plan (Logikplan) rendered directly inside Home Assistant. For general setup and options, see the [Configuration Guide](CONFIGURATION.md); for the full action list, see the [README](../README.md#-function-plan-management-logikplan).
+This guide covers the **Function Plan Preview** — an interactive, live-updating diagram of a Comexio function plan rendered directly inside Home Assistant. For general setup and options, see the [Configuration Guide](CONFIGURATION.md); for the full action list, see the [README](../README.md#-function-plan-management).
 
 ---
 
