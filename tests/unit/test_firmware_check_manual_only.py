@@ -16,7 +16,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components import comexio as comexio_integration
-from custom_components.comexio import const, coordinator as coordinator_module
+from custom_components.comexio import button as button_module, const, coordinator as coordinator_module
+from custom_components.comexio.button import ComexioFirmwareCheckButton
 from custom_components.comexio.coordinator import ComexioCoordinator
 
 SERVER = "iosrv1"
@@ -94,6 +95,97 @@ async def test_a_store_written_with_the_former_version_gate_still_loads() -> Non
     await ComexioCoordinator.async_load_extension_firmware(coordinator)
 
     assert coordinator.extension_firmware == {"BASE": {"name": "BASE"}}
+
+
+def _pressed_button(*, ran: bool, installing: bool = False, notifications: bool = True) -> SimpleNamespace:
+    """What `async_press` reads from the button: the coordinator's answer, its modules and the notification option."""
+    return SimpleNamespace(
+        server_id=SERVER,
+        hass=MagicMock(),
+        coordinator=SimpleNamespace(
+            async_force_firmware_check=AsyncMock(return_value=ran),
+            extension_firmware={"MT1": {}, "BASE": {}} if ran else {},
+            os_update_hint=SimpleNamespace(installing=installing),
+            config_entry=SimpleNamespace(data={const.CONF_ENABLE_NOTIFICATIONS: notifications}, options={}),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("ran", "installing", "expected"),
+    [
+        (True, False, ["Firmware check finished in", "Checked modules: BASE, MT1"]),
+        (False, True, ["Firmware check skipped", "OS update is being installed"]),
+        (False, False, ["Firmware check returned no data"]),
+    ],
+    ids=["ran", "installing", "no data"],
+)
+@_sync
+async def test_the_button_tells_how_the_check_ended(
+    monkeypatch: pytest.MonkeyPatch, ran: bool, installing: bool, expected: list[str]
+) -> None:
+    create = MagicMock()
+    monkeypatch.setattr(button_module.persistent_notification, "async_create", create)
+    button = _pressed_button(ran=ran, installing=installing)
+
+    await ComexioFirmwareCheckButton.async_press(button)
+
+    button.coordinator.async_force_firmware_check.assert_awaited_once()
+    create.assert_called_once()
+    _hass, message = create.call_args.args
+    assert all(part in message for part in expected)
+    assert create.call_args.kwargs["notification_id"] == f"comexio_fw_check_{SERVER}"
+
+
+@_sync
+async def test_the_button_stays_quiet_with_notifications_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    create = MagicMock()
+    monkeypatch.setattr(button_module.persistent_notification, "async_create", create)
+    button = _pressed_button(ran=True, notifications=False)
+
+    await ComexioFirmwareCheckButton.async_press(button)
+
+    button.coordinator.async_force_firmware_check.assert_awaited_once()
+    create.assert_not_called()
+
+
+def _renaming_coordinator(firmware: dict[str, dict[str, Any]]) -> SimpleNamespace:
+    return SimpleNamespace(
+        hass=MagicMock(),
+        server_id=SERVER,
+        config_entry=SimpleNamespace(entry_id="entry"),
+        extension_firmware=firmware,
+        _firmware_store=SimpleNamespace(async_save=AsyncMock()),
+    )
+
+
+@_sync
+async def test_a_renamed_extension_keeps_its_firmware_result_and_stores_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the immediate save a restart before the next check would load the stale old-name key from disk."""
+    monkeypatch.setattr(coordinator_module.er, "async_get", MagicMock())
+    monkeypatch.setattr(coordinator_module.er, "async_entries_for_config_entry", MagicMock(return_value=[]))
+    monkeypatch.setattr(coordinator_module.dr, "async_get", MagicMock())
+    coordinator = _renaming_coordinator({"MT1": {"name": "MT1", "version": "2.6"}, "BASE": {"name": "BASE"}})
+
+    await ComexioCoordinator._migrate_extension_entities(coordinator, "MT1", "Kitchen")
+
+    assert coordinator.extension_firmware == {"Kitchen": {"name": "MT1", "version": "2.6"}, "BASE": {"name": "BASE"}}
+    coordinator._firmware_store.async_save.assert_awaited_once_with(
+        {"extension_firmware": coordinator.extension_firmware}
+    )
+
+
+@_sync
+async def test_a_rename_without_a_firmware_result_saves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(coordinator_module.er, "async_get", MagicMock())
+    monkeypatch.setattr(coordinator_module.er, "async_entries_for_config_entry", MagicMock(return_value=[]))
+    monkeypatch.setattr(coordinator_module.dr, "async_get", MagicMock())
+    coordinator = _renaming_coordinator({"BASE": {"name": "BASE"}})
+
+    await ComexioCoordinator._migrate_extension_entities(coordinator, "MT1", "Kitchen")
+
+    assert coordinator.extension_firmware == {"BASE": {"name": "BASE"}}
+    coordinator._firmware_store.async_save.assert_not_awaited()
 
 
 def _calls_by_file(name: str) -> set[tuple[str, str]]:
